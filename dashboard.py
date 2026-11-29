@@ -783,6 +783,14 @@ class WebDashboard:
             "max_atr_pct": self.config.strategy.max_atr_pct,
             "halted": risk._is_halted,
             "halt_reason": risk._halt_reason,
+            "manual_resume_block_reason": self._manual_resume_block_reason(
+                risk,
+                positions,
+                account_available=account_available,
+                exchange_reconciled=self.bot._last_reconciliation_ok,
+                unresolved_orders=unresolved_orders,
+            ),
+            "unresolved_orders_count": len(unresolved_orders),
             "route_halts": risk.route_halts(),
             "entry_mode": risk.entry_mode(),
             "exchange_reconciled": self.bot._last_reconciliation_ok,
@@ -1102,6 +1110,27 @@ class WebDashboard:
             and account_available
             and (exchange_reconciled or stop_review)
         )
+
+    @staticmethod
+    def _manual_resume_block_reason(risk, positions, *, account_available, exchange_reconciled, unresolved_orders):
+        """Explain which safety condition keeps operator review unavailable."""
+        if not getattr(risk, "_is_halted", False):
+            return ""
+        reason = getattr(risk, "_halt_reason", "")
+        if not RiskManager.is_reviewed_clear_halt(reason):
+            return "This safety halt cannot be cleared from the dashboard. Trading remains paused; check the alert and service logs."
+        if unresolved_orders:
+            return f"{len(unresolved_orders)} order record(s) still need confirmation. Select Reconcile orders only; it sends no order and keeps entries paused."
+        if not account_available:
+            return "The Binance account balance could not be read. Run an account check and confirm the account connection before reviewing the halt."
+        stop_review = reason.startswith("Exchange stop filled")
+        if not exchange_reconciled and not stop_review:
+            return "Binance account reconciliation has not passed. Select Reconcile orders only; it sends no order and keeps entries paused."
+        position_values = positions.values() if isinstance(positions, dict) else positions
+        position_values = list(position_values or [])
+        if position_values and not WebDashboard._manual_policy_position_review(risk, positions):
+            return "A bot-managed position is still open. Review it on Positions; the bot keeps monitoring it while new entries stay paused."
+        return "The safety review is not available yet. Refresh the dashboard and run an account check; entries remain paused."
 
     @staticmethod
     def _summarize_market_activity(market_events, audit_events, *, now=None, cap=200):

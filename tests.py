@@ -5875,6 +5875,25 @@ class TestDashboardAuthMiddleware(unittest.TestCase):
             exchange_reconciled=True, unresolved_orders=[]
         ))
 
+    def test_safety_halt_explains_the_blocking_step_instead_of_leaving_operator_stuck(self):
+        risk = SimpleNamespace(
+            _is_halted=True,
+            _halt_reason="Closed-trade accounting reviewed; operator review required before resuming",
+        )
+        self.assertIn("Reconcile orders only", WebDashboard._manual_resume_block_reason(
+            risk, [], account_available=True, exchange_reconciled=True, unresolved_orders=[{}]
+        ))
+        self.assertIn("balance could not be read", WebDashboard._manual_resume_block_reason(
+            risk, [], account_available=False, exchange_reconciled=True, unresolved_orders=[]
+        ))
+        self.assertIn("account reconciliation has not passed", WebDashboard._manual_resume_block_reason(
+            risk, [], account_available=True, exchange_reconciled=False, unresolved_orders=[]
+        ))
+        self.assertIn("Review it on Positions", WebDashboard._manual_resume_block_reason(
+            risk, {"BTC/USDT": {"route": "uptrend"}}, account_available=True,
+            exchange_reconciled=True, unresolved_orders=[]
+        ))
+
 class TestTemplatesWordingAndMobileUx(unittest.TestCase):
     """Verifies plain-English wording, absence of misleading claims, glossary clarity, and mobile UI responsiveness."""
 
@@ -5916,6 +5935,8 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         self.assertIn("Enter your private dashboard access token", LOGIN_HTML)
         self.assertNotIn("DASHBOARD_TOKEN", LOGIN_HTML)
         self.assertIn("review-closed-trade", overview_page)
+        self.assertIn("manual_resume_block_reason", overview_page)
+        self.assertIn("review-positions-link", overview_page)
         self.assertIn("/api/reconcile-closed-trade", overview_page)
         self.assertIn("reconcile-orders", overview_page)
         self.assertIn("/api/reconcile-orders-only", overview_page)
