@@ -1243,7 +1243,7 @@ async function refreshStatus() {
     }
 
     $('connection').textContent = d.viewer_mode
-      ? 'Viewer access'
+      ? 'Market data connected'
       : d.account_available && d.exchange_reconciled
       ? `${d.exchange} · ${d.fallback_simulated ? 'simulated wallet' : 'account verified'} · updated ${new Date().toLocaleTimeString()}`
       : d.account_available
