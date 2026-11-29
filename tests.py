@@ -37,7 +37,7 @@ for _k in (
     "MAX_CONSECUTIVE_LOSSES", "START_PAUSED", "POST_ONLY_ENTRIES", "ENABLE_NOTIFICATIONS",
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "SMTP_HOST", "SMTP_PORT", "SMTP_USER",
     "SMTP_PASSWORD", "ALERT_EMAIL", "RESEND_API_KEY", "SENDGRID_API_KEY", "ALERT_EMAIL_FROM",
-    "DISCORD_WEBHOOK_URL", "DASHBOARD_TOKEN", "DATA_DIR",
+    "DISCORD_WEBHOOK_URL", "DASHBOARD_TOKEN", "DASHBOARD_VIEWER_TOKEN", "DATA_DIR",
     "MAX_SPREAD_BPS", "MAX_SLIPPAGE_BPS", "MAX_PAIRWISE_CORRELATION",
     "MAX_TESTNET_PRICE_DIVERGENCE_PCT", "MAX_SIGNAL_FILL_DIVERGENCE_BPS",
     "EXCHANGE", "API_KEY", "API_SECRET", "DEMO_API_KEY", "DEMO_API_SECRET",
@@ -60,12 +60,16 @@ from unittest.mock import MagicMock, Mock, patch
 import ccxt
 import numpy as np
 import pandas as pd
+from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from aiohttp.web import HTTPNotFound
 
 from bot_engine import TradingBot
 from config import BotConfig, ExchangeConfig, RiskConfig, StrategyConfig
-from dashboard import LOGIN_HTML, WebDashboard, verify_token, _friendly_account_reconciliation_issue
+from dashboard import (
+    LOGIN_HTML, WebDashboard, verify_token, _friendly_account_reconciliation_issue,
+    _issue_dashboard_session, _dashboard_session_role, _revoke_dashboard_session,
+)
 from exchange import (
     AccountAccessError,
     ExchangeConnector,
@@ -5657,8 +5661,10 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertTrue(verify_token(req_header, "secret123"))
 
         # 4. Cookie Token
-        req_cookie = make_mocked_request("GET", "/api/status", headers={"Cookie": "dashboard_token=secret123"})
-        self.assertTrue(verify_token(req_cookie, "secret123"))
+        session_id = _issue_dashboard_session("operator")
+        req_cookie = make_mocked_request("GET", "/api/status", headers={"Cookie": f"dashboard_session={session_id}"})
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "secret123"}):
+            self.assertTrue(verify_token(req_cookie, "secret123"))
 
         # 5. Invalid Token
         req_bad = make_mocked_request("GET", "/api/status", headers={"Authorization": "Bearer wrong"})
@@ -5666,6 +5672,54 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         req_query = make_mocked_request("GET", "/api/status?token=secret123")
         self.assertFalse(verify_token(req_query, "secret123"))
         self.assertFalse(verify_token(req_bearer, ""))
+
+    def test_dashboard_sessions_expire_and_logout_revokes_immediately(self):
+        now = 1_800_000_000
+        session_id = _issue_dashboard_session("viewer", now=now)
+        self.assertEqual(_dashboard_session_role(session_id, now=now), "viewer")
+        self.assertIsNone(_dashboard_session_role(session_id, now=now + 30 * 60))
+        session_id = _issue_dashboard_session("operator", now=now)
+        _revoke_dashboard_session(session_id)
+        self.assertIsNone(_dashboard_session_role(session_id, now=now + 1))
+
+    def test_viewer_status_projection_omits_account_and_trade_data(self):
+        projected = WebDashboard._viewer_safe_status({
+            "paper_trading": True,
+            "paper_environment": "demo",
+            "configured_symbols": ["BTC/USDT"],
+            "prices": {"BTC/USDT": 100},
+            "latest_signals": {"BTC/USDT": {"signal": "HOLD"}},
+            "cash_balance": 5000,
+            "net_worth": 5100,
+            "total_gain_loss": 100,
+            "positions": [{"symbol": "BTC/USDT", "amount": 1}],
+            "trades": [{"pnl": 50}],
+        })
+        self.assertTrue(projected["viewer_mode"])
+        self.assertEqual(projected["prices"], {"BTC/USDT": 100})
+        self.assertEqual(projected["positions"], [])
+        self.assertFalse({"cash_balance", "net_worth", "total_gain_loss", "trades"} & projected.keys())
+
+    def test_viewer_middleware_blocks_private_pages_and_all_mutations(self):
+        from dashboard import dashboard_auth
+
+        session_id = _issue_dashboard_session("viewer")
+        async def endpoint(request):
+            return web.Response(text=request.get("dashboard_role", "missing"))
+
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
+            private = make_mocked_request("GET", "/positions", headers={"Cookie": f"dashboard_session={session_id}"})
+            response = _run_immediate_async_handler(dashboard_auth(private, endpoint))
+            self.assertEqual(response.status, 403)
+
+            mutation = make_mocked_request("POST", "/api/manual-demo-buy", headers={"Cookie": f"dashboard_session={session_id}"})
+            response = _run_immediate_async_handler(dashboard_auth(mutation, endpoint))
+            self.assertEqual(response.status, 403)
+
+            public = make_mocked_request("GET", "/api/status", headers={"Cookie": f"dashboard_session={session_id}"})
+            response = _run_immediate_async_handler(dashboard_auth(public, endpoint))
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.text, "viewer")
 
     def test_csrf_same_origin_validation(self):
         with patch.dict(os.environ, {"DASHBOARD_TOKEN": "secret123"}):

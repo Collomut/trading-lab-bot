@@ -61,6 +61,40 @@ body {
   display: none !important;
 }
 
+/* Viewer accounts can inspect market decisions, but should not see operator
+   navigation or private account figures. The API independently enforces this. */
+body[data-dashboard-role="viewer"] .nav-link[href="/trade-desk"],
+body[data-dashboard-role="viewer"] .nav-link[href="/positions"],
+body[data-dashboard-role="viewer"] .nav-link[href="/history"],
+body[data-dashboard-role="viewer"] #trading-controls,
+body[data-dashboard-role="viewer"] #account-alert,
+body[data-dashboard-role="viewer"] .overview-metrics,
+body[data-dashboard-role="viewer"] .section-links .link-card[href="/trade-desk"],
+body[data-dashboard-role="viewer"] .section-links .link-card[href="/positions"],
+body[data-dashboard-role="viewer"] .section-links .link-card[href="/history"] {
+  display: none !important;
+}
+
+.session-logout {
+  flex: 0 0 auto;
+  margin-left: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.viewer-access-banner {
+  padding: 9px 20px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--soft);
+  text-align: center;
+  font-size: 13px;
+}
+
+body[data-dashboard-role="viewer"] .nav-links {
+  margin-right: 0;
+}
+
 a {
   color: inherit;
 }

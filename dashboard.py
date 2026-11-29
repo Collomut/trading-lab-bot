@@ -15,7 +15,9 @@ import asyncio
 import logging
 import base64
 import hmac
+import hashlib
 import math
+import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from aiohttp import web
@@ -30,6 +32,9 @@ logger = logging.getLogger("bot.dashboard")
 _LOGIN_FAILURES: dict[str, list[float]] = {}
 _LOGIN_WINDOW_SECONDS = 900
 _LOGIN_MAX_FAILURES = 5
+_SESSION_COOKIE = "dashboard_session"
+_SESSION_TTL_SECONDS = 30 * 60
+_DASHBOARD_SESSIONS: dict[str, tuple[str, int]] = {}
 
 
 LOGIN_HTML = """<!doctype html>
@@ -58,7 +63,7 @@ LOGIN_HTML = """<!doctype html>
     <div class="eyebrow" style="margin-bottom: 6px;">Secure Access</div>
     <h1 style="font-size: 24px; margin-bottom: 12px;">Sign in to Trading Lab</h1>
     <p class="intro" style="font-size: 13px; margin-bottom: 20px;">
-      Enter your private dashboard access token to view account information and manage trading controls.
+      Enter your private dashboard access token to sign in. Viewer access shows market and strategy information only; it cannot view account details or change anything.
     </p>
     <form method="POST" action="/api/login" id="login-form">
       <div style="margin-bottom: 16px;">
@@ -84,30 +89,85 @@ if (params.get('error')) {
 """
 
 
-def verify_token(request, token: str) -> bool:
-    if not token:
-        return False
-    cookie_token = request.cookies.get("dashboard_token", "")
-    if cookie_token and hmac.compare_digest(cookie_token, token):
-        return True
-    header_token = request.headers.get("X-Dashboard-Token", "")
-    if header_token and hmac.compare_digest(header_token, token):
-        return True
+def _session_digest(session_id: str) -> str:
+    return hashlib.sha256(session_id.encode("ascii", errors="ignore")).hexdigest()
+
+
+def _issue_dashboard_session(role: str, *, now: int | None = None) -> str:
+    if role not in {"operator", "viewer"}:
+        raise ValueError("Unsupported dashboard role")
+    current = int(time.time()) if now is None else int(now)
+    for old_id, (_, expiry) in list(_DASHBOARD_SESSIONS.items()):
+        if expiry <= current:
+            _DASHBOARD_SESSIONS.pop(old_id, None)
+    # One deployment replica is configured. Keeping only a bounded number of
+    # short sessions prevents accidental memory growth and fails closed.
+    if len(_DASHBOARD_SESSIONS) >= 10_000:
+        raise ValueError("Dashboard session capacity reached")
+    session_id = secrets.token_urlsafe(32)
+    _DASHBOARD_SESSIONS[_session_digest(session_id)] = (role, current + _SESSION_TTL_SECONDS)
+    return session_id
+
+
+def _dashboard_session_role(cookie_value: str, *, now: int | None = None) -> str | None:
+    if not isinstance(cookie_value, str) or len(cookie_value) > 128:
+        return None
+    current = int(time.time()) if now is None else int(now)
+    entry = _DASHBOARD_SESSIONS.get(_session_digest(cookie_value))
+    if entry is None:
+        return None
+    role, expires = entry
+    if expires <= current:
+        _DASHBOARD_SESSIONS.pop(_session_digest(cookie_value), None)
+        return None
+    return role if role in {"operator", "viewer"} else None
+
+
+def _revoke_dashboard_session(session_id: str) -> None:
+    if session_id:
+        _DASHBOARD_SESSIONS.pop(_session_digest(session_id), None)
+
+
+def _provided_dashboard_token(request) -> str:
+    header_token = request.headers.get("X-Dashboard-Token", "").strip()
+    if header_token:
+        return header_token
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
-        bearer = auth_header[7:].strip()
-        if bearer and hmac.compare_digest(bearer, token):
-            return True
+        return auth_header[7:].strip()
     if auth_header.startswith("Basic "):
         try:
-            value = auth_header[6:].strip()
-            decoded = base64.b64decode(value, validate=True).decode("utf-8")
-            user, password = decoded.split(":", 1) if ":" in decoded else ("", decoded)
-            if hmac.compare_digest(password, token):
-                return True
-        except Exception:
-            pass
-    return False
+            decoded = base64.b64decode(auth_header[6:].strip(), validate=True).decode("utf-8")
+            return decoded.split(":", 1)[1] if ":" in decoded else decoded
+        except (ValueError, UnicodeDecodeError):
+            return ""
+    return ""
+
+
+def _dashboard_role(request) -> str | None:
+    role = _dashboard_session_role(request.cookies.get(_SESSION_COOKIE, ""))
+    if role:
+        return role
+    presented = _provided_dashboard_token(request)
+    owner = os.getenv("DASHBOARD_TOKEN", "")
+    viewer = os.getenv("DASHBOARD_VIEWER_TOKEN", "")
+    if owner and hmac.compare_digest(presented, owner):
+        return "operator"
+    if viewer and hmac.compare_digest(presented, viewer):
+        return "viewer"
+    return None
+
+
+def verify_token(request, token: str) -> bool:
+    """Compatibility helper for configured role tokens and server sessions."""
+    if not token:
+        return False
+    role = _dashboard_role(request)
+    if role:
+        configured = os.getenv("DASHBOARD_TOKEN" if role == "operator" else "DASHBOARD_VIEWER_TOKEN", "")
+        return bool(configured and hmac.compare_digest(configured, token))
+    presented = _provided_dashboard_token(request)
+    return bool(presented and hmac.compare_digest(presented, token))
 
 
 def _is_same_origin(request) -> bool:
@@ -153,7 +213,7 @@ def _friendly_account_reconciliation_issue(halt_reason: str, fallback: str) -> s
 
 @web.middleware
 async def dashboard_auth(request, handler):
-    """Protect all dashboard data and controls with flexible token authentication."""
+    """Protect dashboard data and enforce read-only viewer access."""
     token = os.getenv("DASHBOARD_TOKEN", "")
     path = request.path
     if (path.startswith("/assets/") or path == "/terms" or
@@ -164,9 +224,8 @@ async def dashboard_auth(request, handler):
     if not token:
         return web.json_response({"error": "Dashboard access is disabled because its access token is not configured"}, status=503)
 
-    authenticated = verify_token(request, token)
-
-    if not authenticated:
+    role = _dashboard_role(request)
+    if not role:
         if path.startswith("/api/"):
             return web.json_response({"error": "Unauthorized: a valid dashboard access token is required"}, status=401)
         auth_header = request.headers.get("Authorization", "")
@@ -183,7 +242,15 @@ async def dashboard_auth(request, handler):
             }
         )
 
-    if request.method not in {"GET", "HEAD", "OPTIONS"} and request.cookies.get("dashboard_token") and not _is_same_origin(request):
+    request["dashboard_role"] = role
+    if role == "viewer":
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            return web.json_response({"error": "Viewer access is read-only."}, status=403)
+        allowed_viewer_paths = {"/", "/logs", "/strategy", "/experiments", "/terms", "/api/status", "/api/logs", "/api/candles"}
+        if path not in allowed_viewer_paths:
+            return web.Response(text="This page contains private account or trade details and is available to the account owner only.", status=403, content_type="text/plain")
+
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and request.cookies.get(_SESSION_COOKIE) and not _is_same_origin(request):
         return web.json_response({"error": "Same-origin request required"}, status=403)
     response = await handler(request)
     response.headers["Cache-Control"] = "no-store"
@@ -265,30 +332,38 @@ class WebDashboard:
         return web.Response(text=content, content_type="text/html")
 
     async def handle_positions(self, request):
-        return await self._serve_page("positions.html")
+        return await self._serve_page("positions.html", request)
 
     async def handle_history(self, request):
-        return await self._serve_page("history.html")
+        return await self._serve_page("history.html", request)
 
     async def handle_logs(self, request):
-        return await self._serve_page("logs.html")
+        return await self._serve_page("logs.html", request)
 
     async def handle_strategy(self, request):
-        return await self._serve_page("strategy.html")
+        return await self._serve_page("strategy.html", request)
 
     async def handle_experiments(self, request):
-        return await self._serve_page("experiments.html")
+        return await self._serve_page("experiments.html", request)
 
     async def handle_trade_desk(self, request):
-        return await self._serve_page("trade_desk.html")
+        return await self._serve_page("trade_desk.html", request)
 
-    async def _serve_page(self, filename):
+    async def _serve_page(self, filename, request):
         html_path = Path(__file__).parent / "templates" / filename
         try:
             page = html_path.read_text(encoding="utf-8")
         except OSError:
             logger.exception("Dashboard page could not be read: %s", filename)
             raise web.HTTPServiceUnavailable(text="Dashboard page is temporarily unavailable.")
+        # The middleware records the authenticated role on the request.
+        # Render it into the page so presentation can hide controls as well;
+        # server-side route checks remain the actual security boundary.
+        role = request.get("dashboard_role", "operator")
+        page = page.replace("<body>", f'<body data-dashboard-role="{role}">', 1)
+        page = page.replace("</div></nav>", '<a class="session-logout" href="/logout">Log out</a></div></nav>', 1)
+        if role == "viewer":
+            page = page.replace("</nav>", '</nav><div class="viewer-access-banner">Viewer access · account details and controls are hidden</div>', 1)
         resp = web.Response(text=page, content_type="text/html")
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         resp.headers["Pragma"] = "no-cache"
@@ -459,6 +534,7 @@ class WebDashboard:
 
     async def handle_login(self, request):
         token = os.getenv("DASHBOARD_TOKEN", "")
+        viewer_token = os.getenv("DASHBOARD_VIEWER_TOKEN", "")
         if not token:
             raise web.HTTPServiceUnavailable(text="Dashboard access is disabled because its access token is not configured")
         now = time.monotonic()
@@ -469,10 +545,20 @@ class WebDashboard:
             raise web.HTTPTooManyRequests(text="Too many login attempts; try again later")
         data = await request.post()
         submitted = data.get("token", "").strip()
+        role = None
         if token and hmac.compare_digest(submitted, token):
+            role = "operator"
+        elif viewer_token and hmac.compare_digest(submitted, viewer_token):
+            role = "viewer"
+        if role:
             _LOGIN_FAILURES.pop(ip, None)
             resp = web.HTTPFound("/")
-            resp.set_cookie("dashboard_token", token, max_age=12 * 3600, path="/", httponly=True, secure=self._secure_cookie(request), samesite="Strict")
+            try:
+                session_id = _issue_dashboard_session(role)
+            except ValueError:
+                raise web.HTTPServiceUnavailable(text="Dashboard sign-in is temporarily unavailable")
+            resp.set_cookie(_SESSION_COOKIE, session_id, max_age=_SESSION_TTL_SECONDS, path="/", httponly=True, secure=self._secure_cookie(request), samesite="Strict")
+            resp.del_cookie("dashboard_token", path="/")
             return resp
         failures.append(now)
         _LOGIN_FAILURES[ip] = failures
@@ -480,25 +566,14 @@ class WebDashboard:
 
     async def handle_logout(self, request):
         resp = web.HTTPFound("/")
+        _revoke_dashboard_session(request.cookies.get(_SESSION_COOKIE, ""))
+        resp.del_cookie(_SESSION_COOKIE, path="/")
         resp.del_cookie("dashboard_token", path="/")
         return resp
 
     async def handle_index(self, request):
         """Serve the HTML dashboard."""
-        html_path = Path(__file__).parent / "templates" / "overview.html"
-        if not html_path.exists():
-            return web.Response(text="<h1>Dashboard template not found</h1>", content_type="text/html")
-        with open(html_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        return web.Response(
-            text=content,
-            content_type="text/html",
-            headers={
-                "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
-                "Pragma": "no-cache",
-                "Expires": "0",
-            }
-        )
+        return await self._serve_page("overview.html", request)
 
     async def _get_current_status(self) -> dict:
         """Fetch real-time bot and market status tailored for beginners."""
@@ -848,29 +923,56 @@ class WebDashboard:
     async def handle_status(self, request):
         now = time.time()
         if self._status_cache is not None and (now - self._status_cache_time) < self._status_cache_ttl:
-            return web.json_response(
-                self._status_cache,
-                headers={
-                    "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
-                    "Pragma": "no-cache",
-                    "Expires": "0",
-                }
-            )
-        try:
-            status = await self._get_current_status()
-            self._status_cache = status
-            self._status_cache_time = now
-            return web.json_response(
-                status,
-                headers={
-                    "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
-                    "Pragma": "no-cache",
-                    "Expires": "0",
-                }
-            )
-        except Exception:
-            logger.exception("Dashboard status request failed")
-            return web.json_response({"error": "Status is temporarily unavailable."}, status=500)
+            status = self._status_cache
+        else:
+            try:
+                status = await self._get_current_status()
+                self._status_cache = status
+                self._status_cache_time = now
+            except Exception:
+                logger.exception("Dashboard status request failed")
+                return web.json_response({"error": "Status is temporarily unavailable."}, status=500)
+        if request.get("dashboard_role") == "viewer":
+            status = self._viewer_safe_status(status)
+        return web.json_response(
+            status,
+            headers={
+                "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            }
+        )
+
+    @staticmethod
+    def _viewer_safe_status(status):
+        """Return only market and strategy fields suitable for a shared viewer login."""
+        status = status if isinstance(status, dict) else {}
+        return {
+            "viewer_mode": True,
+            "paper_trading": bool(status.get("paper_trading")),
+            "paper_environment": status.get("paper_environment"),
+            "exchange": status.get("exchange"),
+            "configured_symbols": status.get("configured_symbols", []),
+            "latest_signals": status.get("latest_signals", {}),
+            "prices": status.get("prices", {}),
+            "strategy_name": status.get("strategy_name"),
+            "timeframe": status.get("timeframe"),
+            "market_summary": "Viewer mode shows public market and strategy information only.",
+            "positions": [],
+            "positions_count": 0,
+            "account_available": False,
+            "halted": False,
+            "entry_mode": "VIEWER",
+            "manual_demo_available": False,
+            "manual_close_available": False,
+            "external_close_recovery_available": False,
+            "terminal_demo_sell_recovery_available": False,
+            "closed_trade_accounting_review_available": False,
+            "demo_reset_review_available": False,
+            "resume_available": False,
+            "manual_resume_available": False,
+            "testnet_smoke_attempted": False,
+        }
 
     @staticmethod
     def _safe_log_details(event_type, details):
@@ -1240,6 +1342,13 @@ class WebDashboard:
                     return 0.0
 
             events = sorted(market_events + audit_events, key=event_order, reverse=True)
+            if request.get("dashboard_role") == "viewer":
+                public_event_types = {"market_check", "worker_started", "analysis_error", "market_data_issue"}
+                events = [event for event in events if event.get("event_type") in public_event_types]
+                market_summary = {
+                    key: value for key, value in market_summary.items()
+                    if key not in {"reconciliation_failures"}
+                }
             payload = [{
                 "id": item["id"],
                 "type": item["event_type"],
