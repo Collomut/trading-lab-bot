@@ -5689,6 +5689,18 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             "configured_symbols": ["BTC/USDT"],
             "prices": {"BTC/USDT": 100},
             "latest_signals": {"BTC/USDT": {"signal": "HOLD"}},
+            "max_positions": 3,
+            "risk_per_trade_pct": 1.0,
+            "position_size_pct": 10.0,
+            "daily_loss_limit_pct": 3.0,
+            "stop_loss_pct": 2.0,
+            "take_profit_pct": 4.0,
+            "take_profit_managed_by_strategy": False,
+            "strategy_exit_description": "Fixed take-profit",
+            "regime_filter_enabled": True,
+            "min_trend_adx": 20.0,
+            "max_atr_pct": 2.5,
+            "halted": True,
             "cash_balance": 5000,
             "net_worth": 5100,
             "total_gain_loss": 100,
@@ -5698,6 +5710,10 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertTrue(projected["viewer_mode"])
         self.assertEqual(projected["prices"], {"BTC/USDT": 100})
         self.assertEqual(projected["positions"], [])
+        self.assertEqual(projected["risk_per_trade_pct"], 1.0)
+        self.assertEqual(projected["max_positions"], 3)
+        self.assertTrue(projected["halted"])
+        self.assertNotIn("positions_count", projected)
         self.assertFalse({"cash_balance", "net_worth", "total_gain_loss", "trades"} & projected.keys())
 
     def test_viewer_middleware_blocks_private_pages_and_all_mutations(self):
@@ -5972,6 +5988,12 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         self.assertIn("Recent decisions", strategy_page)
         self.assertIn("Confirmed for 3 closed candles", strategy_page)
         self.assertIn("Stand aside · no route", strategy_page)
+
+    def test_strategy_page_does_not_turn_missing_data_into_zero_or_mislabel_position_cap(self):
+        strategy_page = (Path("templates") / "strategy.html").read_text(encoding="utf-8")
+        self.assertIn("Number.isFinite(Number(v))?'—'", strategy_page)
+        self.assertIn("Maximum open positions", strategy_page)
+        self.assertNotIn("['Open positions',String(d.max_positions)]", strategy_page)
 
     def test_machine_labels_are_formatted_for_dashboard_readers(self):
         strategy_page = (Path("templates") / "strategy.html").read_text(encoding="utf-8")
