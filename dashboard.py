@@ -63,7 +63,7 @@ LOGIN_HTML = """<!doctype html>
     <div class="eyebrow" style="margin-bottom: 6px;">Secure Access</div>
     <h1 style="font-size: 24px; margin-bottom: 12px;">Sign in to Trading Lab</h1>
     <p class="intro" style="font-size: 13px; margin-bottom: 20px;">
-      Enter your private dashboard access token to sign in. Viewer access shows market and strategy information only; it cannot view account details or change anything.
+      Enter your private dashboard access token.
     </p>
     <form method="POST" action="/api/login" id="login-form">
       <div style="margin-bottom: 16px;">
@@ -246,7 +246,7 @@ async def dashboard_auth(request, handler):
     if role == "viewer":
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             return web.json_response({"error": "Viewer access is read-only."}, status=403)
-        allowed_viewer_paths = {"/", "/logs", "/strategy", "/experiments", "/terms", "/api/status", "/api/logs", "/api/candles"}
+        allowed_viewer_paths = {"/", "/logs", "/strategy", "/terms", "/api/status", "/api/logs", "/api/candles"}
         if path not in allowed_viewer_paths:
             return web.Response(text="This page contains private account or trade details and is available to the account owner only.", status=403, content_type="text/plain")
 
@@ -363,7 +363,7 @@ class WebDashboard:
         page = page.replace("<body>", f'<body data-dashboard-role="{role}">', 1)
         page = page.replace("</div></nav>", '<a class="session-logout" href="/logout">Log out</a></div></nav>', 1)
         if role == "viewer":
-            page = page.replace("</nav>", '</nav><div class="viewer-access-banner">Viewer access · account details and controls are hidden</div>', 1)
+            page = page.replace("</nav>", '</nav><div class="viewer-access-banner">Viewer access</div>', 1)
         resp = web.Response(text=page, content_type="text/html")
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         resp.headers["Pragma"] = "no-cache"

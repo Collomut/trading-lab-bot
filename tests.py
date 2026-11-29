@@ -5712,6 +5712,10 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             response = _run_immediate_async_handler(dashboard_auth(private, endpoint))
             self.assertEqual(response.status, 403)
 
+            experiments = make_mocked_request("GET", "/experiments", headers={"Cookie": f"dashboard_session={session_id}"})
+            response = _run_immediate_async_handler(dashboard_auth(experiments, endpoint))
+            self.assertEqual(response.status, 403)
+
             mutation = make_mocked_request("POST", "/api/manual-demo-buy", headers={"Cookie": f"dashboard_session={session_id}"})
             response = _run_immediate_async_handler(dashboard_auth(mutation, endpoint))
             self.assertEqual(response.status, 403)
