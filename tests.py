@@ -4500,6 +4500,65 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertEqual(position.stop_loss_price, 97.0)
             self.assertFalse(position.break_even_activated)
 
+    def test_entry_is_resized_to_fit_ask_side_exposure_cap(self):
+        """A small spread at the exposure ceiling should reduce size, not discard the signal."""
+        from decimal import ROUND_DOWN
+
+        with TemporaryDirectory() as persistence_dir:
+            cfg = BotConfig(dashboard_token="test_token")
+            cfg.strategy.name = "macro_donchian_ema72"
+            cfg.strategy.timeframe = "1h"
+            cfg.strategy.lookback_candles = 2501
+            bot = object.__new__(TradingBot)
+            bot.config = cfg
+            bot.risk_manager = RiskManager(
+                RiskConfig(max_risk_per_trade=1.0, position_size_pct=10.0),
+                persistence_dir=persistence_dir,
+            )
+            bot.exchange = Mock()
+            bot.exchange.get_usdt_balance.return_value = 10000.0
+            bot.exchange.get_current_price.return_value = 100.0
+            bot.exchange.get_public_market_data_price.return_value = 100.0
+            bot.exchange.amount_to_precision.side_effect = lambda _symbol, amount: str(
+                Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+            )
+            bot.exchange.get_market_limits.return_value = {
+                "min_amount": 0.01, "min_cost": 5.0, "active": True,
+            }
+            bot.exchange.get_order_book.return_value = {
+                "bids": [[100.00, 100.0]], "asks": [[100.02, 100.0]],
+            }
+            bot._has_correlated_open_position = lambda _symbol: (False, "")
+            order = {
+                "id": "cap-fit-buy", "status": "closed", "filled": "9.99",
+                "average": "100.02", "fees": [{"currency": "USDT", "cost": "1.0"}],
+            }
+            bot._submit_market_order = Mock(return_value=(order, "cap-fit-client"))
+            bot._place_and_persist_native_stop = Mock(return_value=True)
+            bot._fee_quote_cost = Mock(return_value=1.0)
+            bot.send_notification = Mock()
+            bot._log_trade = Mock()
+            bot.risk_manager.store.create_order_intent(
+                "cap-fit-client", "BTC/USDT", "buy", "9.99", {"test": True}
+            )
+            bot.risk_manager.store.update_order("cap-fit-client", "SUBMITTED")
+            bot.risk_manager.store.update_order(
+                "cap-fit-client", "FILLED", exchange_order_id="cap-fit-buy",
+                filled="9.99", average="100.02",
+            )
+
+            bot._handle_buy_signal(TradeSignal(
+                Signal.BUY, "BTC/USDT", 0.85, "Test entry at exposure cap",
+                {"atr": 2.0, "swing_low_5": 97.0},
+            ), decision_key="cap-fit-candle")
+
+            bot._submit_market_order.assert_called_once()
+            submitted_amount = Decimal(str(bot._submit_market_order.call_args.args[2]))
+            self.assertEqual(submitted_amount, Decimal("9.99"))
+            self.assertLessEqual(submitted_amount * Decimal("100.02"), Decimal("1000"))
+            self.assertIn("BTC/USDT", bot.risk_manager.open_positions)
+            self.assertFalse(bot.risk_manager._is_halted)
+
     def test_downtrend_recovery_testnet_buy_applies_extra_risk_cap(self):
         with TemporaryDirectory() as persistence_dir:
             cfg = BotConfig(dashboard_token="test_token")

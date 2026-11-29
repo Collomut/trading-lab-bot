@@ -2535,6 +2535,31 @@ class TradingBot:
             if spread_bps > Decimal(str(self.config.max_spread_bps)):
                 logger.info("Entry blocked for %s: spread %.2f bps exceeds configured limit", symbol, spread_bps)
                 return
+            # Market-buy exposure is paid at the ask, while the initial sizing
+            # uses the latest trade price. Fit the final exchange-precision
+            # quantity to both existing caps instead of discarding a valid
+            # signal when that small price difference crosses a cap boundary.
+            fee_rate = Decimal("0.001") if recovery_candidate else Decimal("0")
+            risk_cap = (
+                Decimal(str(entry_equity)) * Decimal(str(self.config.risk.max_risk_per_trade))
+                / Decimal(100) * Decimal(str(risk_multiplier))
+            )
+            exposure_cap = Decimal(str(entry_equity)) * Decimal(str(self.config.risk.position_size_pct)) / Decimal(100)
+            risk_per_unit = abs(Decimal(str(current_price)) - Decimal(str(stop_loss_price))) + Decimal(str(current_price)) * fee_rate
+            if risk_per_unit <= 0 or risk_cap <= 0 or exposure_cap <= 0:
+                logger.info("Entry blocked for %s: configured risk or exposure budget is unavailable", symbol)
+                return
+            amount_cap = min(amount, risk_cap / risk_per_unit, exposure_cap / best_ask)
+            if amount_cap < amount:
+                adjusted_amount = Decimal(str(self.exchange.amount_to_precision(symbol, amount_cap)))
+                if not adjusted_amount.is_finite() or adjusted_amount <= 0 or adjusted_amount > amount_cap:
+                    logger.warning("Entry blocked for %s: exchange precision could not safely fit the risk budget", symbol)
+                    return
+                logger.info(
+                    "Entry size for %s reduced to fit configured risk and exposure limits (%s → %s)",
+                    symbol, amount, adjusted_amount,
+                )
+                amount = adjusted_amount
             needed_quote = amount * best_ask
             asks = book["asks"]
             available = Decimal("0")
@@ -2559,14 +2584,7 @@ class TradingBot:
             # before submission as well as after the exchange fill. Include
             # estimated entry commission so quantity rounding cannot consume
             # the entire stop-risk budget before the order is placed.
-            fee_reserve = amount * Decimal(str(current_price)) * (
-                Decimal("0.001") if recovery_candidate else Decimal("0")
-            )
-            risk_cap = (
-                Decimal(str(entry_equity)) * Decimal(str(self.config.risk.max_risk_per_trade))
-                / Decimal(100) * Decimal(str(risk_multiplier))
-            )
-            exposure_cap = Decimal(str(entry_equity)) * Decimal(str(self.config.risk.position_size_pct)) / Decimal(100)
+            fee_reserve = amount * Decimal(str(current_price)) * fee_rate
             if rounded_risk + fee_reserve > risk_cap or needed_quote > exposure_cap:
                 logger.warning("Rounded amount exceeds configured risk or exposure cap for %s", symbol)
                 return
