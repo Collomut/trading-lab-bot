@@ -5924,6 +5924,27 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         with patch.dict(os.environ, clear=True):
             self.assertFalse(self.dashboard._is_valid_origin(request))
 
+    def test_csrf_accepts_browser_same_origin_metadata_behind_rewritten_host(self):
+        request = make_mocked_request(
+            "POST", "/api/login",
+            headers={
+                "Host": "trading-lab.internal:8080",
+                "X-Forwarded-Proto": "https",
+                "Origin": "https://trial-production-7ce1.up.railway.app",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        with patch.dict(os.environ, clear=True):
+            self.assertTrue(self.dashboard._is_valid_origin(request))
+
+    def test_csrf_rejects_cross_site_fetch_even_when_origin_is_missing(self):
+        request = make_mocked_request(
+            "POST", "/api/login",
+            headers={"Host": "localhost:8080", "Sec-Fetch-Site": "cross-site"},
+        )
+        with patch.dict(os.environ, clear=True):
+            self.assertFalse(self.dashboard._is_valid_origin(request))
+
     def test_trades_summary_and_export_endpoints(self):
         with TemporaryDirectory() as persistence_dir:
             tmp = RiskManager(RiskConfig(), persistence_dir=persistence_dir)

@@ -238,7 +238,13 @@ def _is_same_origin(request) -> bool:
             expected.add(normalized(allowed.strip()))
 
     submitted_origin = normalized(submitted, allow_path=bool(referer and not origin))
-    return bool(submitted_origin and submitted_origin in expected)
+    if submitted_origin and submitted_origin in expected:
+        return True
+
+    # Fetch Metadata is browser-controlled (scripts cannot set Sec-Fetch-Site).
+    # It safely covers reverse-proxy host rewriting and privacy modes that omit
+    # or serialize Origin, while rejecting cross-site and same-site subdomains.
+    return request.headers.get("Sec-Fetch-Site", "").strip().lower() == "same-origin"
 
 
 def _friendly_account_reconciliation_issue(halt_reason: str, fallback: str) -> str:
