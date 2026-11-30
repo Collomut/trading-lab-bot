@@ -4136,6 +4136,163 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertAlmostEqual(bot.risk_manager.open_positions["BTC/USDT"].amount, 0.00000158)
             self.assertEqual(len(bot.risk_manager.store.unresolved_orders()), 1)
 
+    def test_reconciliation_aggregates_positions_for_pairs_sharing_a_base_asset(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT", "BTC/FDUSD"]),
+            )
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot.risk_manager.store.write_state("paper_environment", "demo")
+            bot.risk_manager.store.write_state("baseline_asset_balances", {"BTC": "0.1"})
+            for symbol, amount in (("BTC/USDT", 0.02), ("BTC/FDUSD", 0.03)):
+                bot.risk_manager.open_position(
+                    symbol, 60000.0, amount, route="manual_operator",
+                    stop_policy="operator_no_stop",
+                )
+            bot.exchange = Mock()
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0.15", "USDT": "1000", "FDUSD": "1000"}}, []
+            )
+            bot.exchange.exchange.load_markets.return_value = None
+            bot.exchange.exchange.market.return_value = {"precision": {"amount": 8}}
+            bot.exchange.exchange.precisionMode = 2
+            bot.exchange.exchange.DECIMAL_PLACES = 2
+            bot.exchange.exchange.TICK_SIZE = 4
+            bot.exchange.exchange.SIGNIFICANT_DIGITS = 3
+            bot.exchange.amount_to_precision.side_effect = lambda symbol, amount: str(amount)
+            bot._last_reconciliation_ok = False
+            bot._cycle_lock = threading.Lock()
+
+            self.assertTrue(bot._reconcile_exchange_state())
+
+    def test_missing_baseline_is_not_created_with_unresolved_order_intent(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"]),
+            )
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot.risk_manager.store.write_state("paper_environment", "demo")
+            bot.risk_manager.store.create_order_intent(
+                "client-buy-1", "BTC/USDT", "buy", "0.01", {"source": "test"},
+            )
+            bot.exchange = Mock()
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0", "USDT": "5000"}}, []
+            )
+            bot.exchange.exchange.load_markets.return_value = None
+            bot._last_reconciliation_ok = False
+            bot._cycle_lock = threading.Lock()
+
+            self.assertFalse(bot._reconcile_exchange_state())
+            self.assertIsNone(bot.risk_manager.store.read_state("baseline_asset_balances"))
+            self.assertEqual(len(bot.risk_manager.store.unresolved_orders()), 1)
+
+    def test_open_protective_order_must_match_saved_symbol_side_and_quantity(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"]),
+            )
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot.risk_manager.store.write_state("paper_environment", "demo")
+            bot.risk_manager.store.write_state("baseline_asset_balances", {"BTC": "0"})
+            position = bot.risk_manager.open_position("BTC/USDT", 60000.0, 0.01)
+            position.stop_order_id = "stop-1"
+            position.stop_client_order_id = "stop-client-1"
+            bot.risk_manager._save_positions()
+            bot.exchange = Mock()
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0.01", "USDT": "5000"}},
+                [{"id": "stop-1", "clientOrderId": "stop-client-1", "symbol": "BTC/USDT",
+                  "side": "buy", "amount": "0.01", "filled": "0", "status": "open"}],
+            )
+            bot.exchange.exchange.load_markets.return_value = None
+            bot.exchange.exchange.market.return_value = {"precision": {"amount": 8}}
+            bot.exchange.exchange.precisionMode = 2
+            bot.exchange.exchange.DECIMAL_PLACES = 2
+            bot.exchange.exchange.TICK_SIZE = 4
+            bot.exchange.exchange.SIGNIFICANT_DIGITS = 3
+            bot.exchange.amount_to_precision.return_value = "0.01"
+            bot._last_reconciliation_ok = False
+            bot._cycle_lock = threading.Lock()
+
+            self.assertFalse(bot._reconcile_exchange_state())
+            self.assertIn("BTC/USDT", bot.risk_manager.open_positions)
+            self.assertFalse(bot._last_reconciliation_ok)
+
+    def test_stop_review_rebaseline_cannot_absorb_another_assets_balance_change(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT", "ETH/USDT"]),
+            )
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot.risk_manager.store.write_state("paper_environment", "demo")
+            bot.risk_manager.store.write_state("baseline_asset_balances", {"BTC": "0", "ETH": "0"})
+            bot.risk_manager.store.append_event("protective_stop_filled", {
+                "symbol": "BTC/USDT", "baseline_was_missing": True,
+                "order_id": "stop-btc-1",
+            })
+            bot.exchange = Mock()
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0.01", "ETH": "0.5", "USDT": "5000"}}, []
+            )
+            bot.exchange.exchange.load_markets.return_value = None
+            bot.exchange.exchange.market.return_value = {"precision": {"amount": 8}}
+            bot.exchange.exchange.precisionMode = 2
+            bot.exchange.exchange.DECIMAL_PLACES = 2
+            bot.exchange.exchange.TICK_SIZE = 4
+            bot.exchange.exchange.SIGNIFICANT_DIGITS = 3
+            bot.exchange.amount_to_precision.side_effect = lambda symbol, amount: str(amount)
+            bot._last_reconciliation_ok = False
+            bot._cycle_lock = threading.Lock()
+
+            self.assertFalse(bot._reconcile_exchange_state(allow_manual_review_rebaseline=True))
+            baseline = bot.risk_manager.store.read_state("baseline_asset_balances")
+            self.assertEqual(baseline["BTC"], "0.01")
+            self.assertEqual(baseline["ETH"], "0")
+
+    def test_open_protective_order_trigger_must_match_saved_stop_policy(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"]),
+            )
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot.risk_manager.store.write_state("paper_environment", "demo")
+            bot.risk_manager.store.write_state("baseline_asset_balances", {"BTC": "0"})
+            position = bot.risk_manager.open_position("BTC/USDT", 60000.0, 0.01)
+            position.stop_order_id = "stop-1"
+            position.stop_client_order_id = "stop-client-1"
+            bot.risk_manager._save_positions()
+            bot.exchange = Mock()
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0.01", "USDT": "5000"}},
+                [{"id": "stop-1", "clientOrderId": "stop-client-1", "symbol": "BTC/USDT",
+                  "side": "sell", "amount": "0.01", "filled": "0", "info": {"stopPrice": "58000"}}],
+            )
+            bot.exchange.exchange.load_markets.return_value = None
+            bot.exchange.exchange.market.return_value = {"precision": {"amount": 8}}
+            bot.exchange.exchange.precisionMode = 2
+            bot.exchange.exchange.DECIMAL_PLACES = 2
+            bot.exchange.exchange.TICK_SIZE = 4
+            bot.exchange.exchange.SIGNIFICANT_DIGITS = 3
+            bot.exchange.amount_to_precision.return_value = "0.01"
+            bot.exchange.price_to_precision.return_value = "58800.00"
+            bot._last_reconciliation_ok = False
+            bot._cycle_lock = threading.Lock()
+
+            self.assertFalse(bot._reconcile_exchange_state())
+            self.assertIn("BTC/USDT", bot.risk_manager.open_positions)
+            self.assertFalse(bot._last_reconciliation_ok)
+
     def test_stop_fill_reconciliation_uses_position_asset_with_multiple_pairs(self):
         with TemporaryDirectory() as persistence_dir:
             bot = object.__new__(TradingBot)

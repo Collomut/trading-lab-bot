@@ -1649,6 +1649,9 @@ class TradingBot:
         """Block all order activity until authenticated account state matches local state."""
         try:
             balance, open_orders = self.exchange.fetch_account_snapshot()
+            if (not isinstance(balance, dict) or not isinstance(balance.get("total"), dict)
+                    or not isinstance(open_orders, list)):
+                raise ValueError("exchange account snapshot is invalid")
             # Cache the authenticated balance as soon as it is obtained. The
             # later order/position checks can fail while this snapshot is
             # still valid for display and equity risk monitoring.
@@ -1658,6 +1661,19 @@ class TradingBot:
             totals = balance.get("total", {}) or {}
             configured = {pair.strip(): pair.strip().split("/")[0] for pair in self.config.strategy.trading_pairs}
             baseline = self.risk_manager.store.read_state("baseline_asset_balances")
+            if baseline is not None and not isinstance(baseline, dict):
+                raise ValueError("saved account baseline is invalid")
+            # Validate inputs before any reset, environment-switch, or initial
+            # baseline write. A corrupt snapshot must never become durable state.
+            for base in set(configured.values()):
+                try:
+                    current_total = Decimal(str(totals.get(base) or 0))
+                    baseline_total = Decimal(str(baseline.get(base, "0"))) if baseline is not None else Decimal(0)
+                except (InvalidOperation, TypeError, ValueError):
+                    raise ValueError(f"account balance or baseline is invalid for configured asset {base}")
+                if (not current_total.is_finite() or current_total < 0
+                        or not baseline_total.is_finite() or baseline_total < 0):
+                    raise ValueError(f"account balance or baseline is invalid for configured asset {base}")
             current_environment = (
                 self.config.exchange.paper_environment
                 if self.config.exchange.paper_trading else "live"
@@ -1717,12 +1733,16 @@ class TradingBot:
                 self.risk_manager.store.write_state("paper_environment", current_environment)
                 baseline = next_baseline
             if baseline is None:
-                if self.risk_manager.open_positions:
-                    raise ValueError("baseline asset balances are missing while local positions exist")
+                if (self.risk_manager.open_positions or self.risk_manager.store.unresolved_orders()
+                        or open_orders):
+                    raise ValueError(
+                        "cannot establish account baseline while positions or unresolved orders exist"
+                    )
                 baseline = {base: str(totals.get(base) or 0) for base in set(configured.values())}
                 self.risk_manager.store.write_state("baseline_asset_balances", baseline)
             tolerances = {}
             amount_steps = {}
+            amount_steps_by_symbol = {}
             for symbol, base in configured.items():
                 market = self.exchange.exchange.market(symbol)
                 precision = market.get("precision", {}).get("amount")
@@ -1754,9 +1774,15 @@ class TradingBot:
                     amount_steps[base] = Decimal(1).scaleb(normalized.adjusted() - int(precision) + 1)
                 else:
                     raise ValueError(f"unsupported amount precision mode for configured asset {base}")
-                if not amount_steps[base].is_finite() or amount_steps[base] <= 0:
+                step = amount_steps[base]
+                if not step.is_finite() or step <= 0:
                     raise ValueError(f"invalid amount precision for configured asset {base}")
-                tolerances[base] = amount_steps[base] / 2
+                amount_steps_by_symbol[symbol] = step
+                # Multiple configured markets can share one base asset. Their
+                # individual amount rounding contributes to the account-level
+                # tolerance, so accumulate instead of letting the last pair win.
+                tolerances[base] = tolerances.get(base, Decimal(0)) + step / 2
+                amount_steps[base] = max(amount_steps.get(base, Decimal(0)), step)
             expected_stop_ids = {
                 str(position.stop_order_id): symbol
                 for symbol, position in self.risk_manager.open_positions.items()
@@ -1767,13 +1793,61 @@ class TradingBot:
                 for symbol, position in self.risk_manager.open_positions.items()
                 if position.stop_client_order_id
             }
+            if (len(expected_stop_ids) != sum(bool(position.stop_order_id)
+                    for position in self.risk_manager.open_positions.values())
+                    or len(expected_stop_client_ids) != sum(bool(position.stop_client_order_id)
+                    for position in self.risk_manager.open_positions.values())):
+                raise ValueError("tracked positions contain duplicate protective stop identifiers")
             seen_stops = set()
             for order in open_orders:
+                if not isinstance(order, dict):
+                    raise ValueError("exchange returned an invalid open protective order")
                 order_id = str(order.get("id", ""))
                 client_id = str(order.get("clientOrderId", ""))
-                symbol = expected_stop_ids.get(order_id) or expected_stop_client_ids.get(client_id)
+                id_symbol = expected_stop_ids.get(order_id) if order_id else None
+                client_symbol = expected_stop_client_ids.get(client_id) if client_id else None
+                symbol = id_symbol or client_symbol
                 if not symbol:
                     raise ValueError("unreconciled open order exists on the account")
+                if id_symbol and client_symbol and id_symbol != client_symbol:
+                    raise ValueError("protective stop order identifiers point to different positions")
+                position = self.risk_manager.open_positions.get(symbol)
+                if position is None:
+                    raise ValueError("unreconciled open order exists on the account")
+                if ((order_id and order_id != str(position.stop_order_id or ""))
+                        or (client_id and client_id != str(position.stop_client_order_id or ""))):
+                    raise ValueError(f"protective stop order identifiers do not match tracked position {symbol}")
+                base = configured.get(symbol, symbol.split("/")[0] if "/" in symbol else symbol)
+                try:
+                    order_amount = Decimal(str(order.get("amount")))
+                    filled_amount = Decimal(str(order.get("filled") or 0))
+                    expected_amount = Decimal(str(self.exchange.amount_to_precision(symbol, position.amount)))
+                except (InvalidOperation, TypeError, ValueError):
+                    raise ValueError(f"protective stop order quantity is invalid for {symbol}")
+                if (str(order.get("symbol", "")) != symbol
+                        or str(order.get("side", "")).lower() != "sell"
+                        or not order_amount.is_finite() or order_amount <= 0
+                        or order_amount != expected_amount
+                        or not filled_amount.is_finite() or filled_amount != 0):
+                    raise ValueError(f"protective stop order does not match tracked position {symbol}")
+                order_info = order.get("info") if isinstance(order.get("info"), dict) else {}
+                trigger_value = next((value for value in (
+                    order.get("stopPrice"), order.get("triggerPrice"), order.get("stopLossPrice"),
+                    order_info.get("stopPrice"), order_info.get("triggerPrice"),
+                ) if value not in (None, "")), None)
+                if trigger_value is not None:
+                    try:
+                        observed_trigger = Decimal(str(trigger_value))
+                        expected_trigger = Decimal(str(self.exchange.price_to_precision(
+                            symbol, position.stop_loss_price
+                        )))
+                    except (InvalidOperation, TypeError, ValueError):
+                        raise ValueError(f"protective stop trigger is invalid for {symbol}")
+                    if (not observed_trigger.is_finite() or observed_trigger <= 0
+                            or observed_trigger != expected_trigger):
+                        raise ValueError(f"protective stop trigger does not match tracked position {symbol}")
+                if symbol in seen_stops:
+                    raise ValueError(f"multiple active protective stops exist for {symbol}")
                 seen_stops.add(symbol)
             for symbol, position in list(self.risk_manager.open_positions.items()):
                 # Derive the base asset from the current position's symbol. The
@@ -1816,8 +1890,8 @@ class TradingBot:
                                 or not expected_residual.is_finite()
                                 or (baseline_known and base_total < baseline_total)
                                 or expected_residual < 0
-                                or (baseline_known and expected_residual > amount_steps[base] + tolerances[base])
-                                or (baseline_known and residual > expected_residual + amount_steps[base] + tolerances[base])):
+                                or (baseline_known and expected_residual > amount_steps_by_symbol[symbol] + tolerances[base])
+                                or (baseline_known and residual > expected_residual + amount_steps_by_symbol[symbol] + tolerances[base])):
                             raise ValueError(f"filled stop for {symbol} left an unexpected remaining balance")
                         # If this asset was absent from the account baseline, its
                         # starting inventory is unknown (for example, the pair
@@ -1857,9 +1931,15 @@ class TradingBot:
             # reconciliation pass. Any balance mismatch below still fails
             # closed and keeps trading halted.
             self._reconcile_terminal_filled_order_intents()
+            symbols_by_base = {}
             for symbol, base in configured.items():
+                symbols_by_base.setdefault(base, []).append(symbol)
+            for base, base_symbols in symbols_by_base.items():
                 reported = Decimal(str(totals.get(base) or 0))
-                local = Decimal(str(self.risk_manager.open_positions[symbol].amount if symbol in self.risk_manager.open_positions else 0))
+                if not reported.is_finite() or reported < 0:
+                    raise ValueError(f"account balance is invalid for configured asset {base}")
+                local = sum((Decimal(str(self.risk_manager.open_positions[symbol].amount))
+                             for symbol in base_symbols if symbol in self.risk_manager.open_positions), Decimal(0))
                 expected = Decimal(str(baseline.get(base, "0"))) + local
                 if abs(reported - expected) > tolerances[base]:
                     pending_stop = self._pending_unbaselined_stop_review()
@@ -1868,7 +1948,7 @@ class TradingBot:
                     may_rebaseline = (
                         allow_manual_review_rebaseline
                         and pending_stop is not None
-                        and pending_symbol == symbol
+                        and pending_symbol in base_symbols
                         and not self.risk_manager.open_positions
                         and not self.risk_manager.store.unresolved_orders()
                         and not open_orders
@@ -1891,6 +1971,7 @@ class TradingBot:
                     )
                     if not may_rebaseline and not dust_auto_sweep:
                         raise ValueError(f"balance mismatch for configured asset {base}")
+                    symbol = pending_symbol if may_rebaseline else base_symbols[0]
                     previous = str(baseline.get(base, "0"))
                     baseline = dict(baseline)
                     baseline[base] = str(reported)
@@ -1932,8 +2013,22 @@ class TradingBot:
                 "Paper environment changed while positions or orders exist",
                 "New paper account has no valid USDT equity",
                 "baseline asset balances are missing while local positions exist",
+                "cannot establish account baseline while positions or unresolved orders exist",
+                "exchange account snapshot is invalid",
+                "saved account baseline is invalid",
+                "account balance or baseline is invalid for configured asset ",
                 "invalid amount precision for configured asset ",
+                "account balance is invalid for configured asset ",
                 "unreconciled open order exists on the account",
+                "tracked positions contain duplicate protective stop identifiers",
+                "exchange returned an invalid open protective order",
+                "protective stop order identifiers point to different positions",
+                "protective stop order identifiers do not match tracked position ",
+                "protective stop order quantity is invalid for ",
+                "protective stop order does not match tracked position ",
+                "protective stop trigger is invalid for ",
+                "protective stop trigger does not match tracked position ",
+                "multiple active protective stops exist for ",
                 "tracked position ",
                 "filled stop order quantity is invalid for ",
                 "triggered stop for ",
