@@ -23,11 +23,13 @@
 
     <aside class="card trade-order-card">
       <div class="eyebrow">Manual order</div><h2 id="desk-action-title">Buy or close</h2>
-      <p class="help">A buy uses the bot’s normal sizing, position limit, and account checks. Choose whether this manual Demo position has an automatic stop loss. A close uses the guarded exit flow. All actions are recorded in Logs.</p>
+      <p class="help">Account, risk, sizing, and position checks always apply. Optional: require the active strategy to show a fresh BUY before your manual Demo order is sent.</p>
       <div class="trade-facts"><div><span>Available funds</span><strong id="desk-cash">—</strong></div><div><span>Open positions</span><strong id="desk-positions">—</strong></div><div><span>Account check</span><strong id="desk-account-state">Checking…</strong></div></div>
       <div id="desk-safety" class="notice compact" role="status" aria-live="polite">Checking account safeguards…</div>
       <a id="desk-review-link" class="button secondary trade-manage" href="/#trading-controls" hidden>Review account status</a>
       <label class="manual-stop-choice"><input id="desk-use-stop" type="checkbox" checked> Use protective stop loss</label>
+      <label class="manual-stop-choice"><input id="desk-require-bot-signal" type="checkbox"> Require a fresh bot BUY signal</label>
+      <div id="desk-bot-signal-status" class="help" role="status" aria-live="polite">Optional check. Your manual buy still uses the account and risk safeguards.</div>
       <div id="desk-no-stop-warning" class="notice compact warning" role="note" hidden>No stop loss means a falling price can keep increasing your loss. The bot will not auto-close this manual position on a stop; monitor it and close it yourself. The configured take-profit and account safety limits still apply.</div>
       <button id="desk-buy" class="button trade-buy" type="button" disabled>Buy with bot sizing</button>
       <button id="desk-close" class="button trade-close" type="button" hidden disabled>Close position</button>
@@ -105,6 +107,8 @@
       $('desk-use-stop').disabled=atPos;
       $('desk-use-stop').parentElement.hidden=atPos;
       $('desk-no-stop-warning').hidden=atPos||$('desk-use-stop').checked;
+      const latestSignal=(d.latest_signals||{})[select.value];
+      $('desk-bot-signal-status').textContent=latestSignal?`Active strategy: ${String(latestSignal.signal||'unknown').toUpperCase()} · ${latestSignal.reason||'No reason provided'}`:'No strategy check is available for this market yet.';
       $('desk-close').hidden=!atPos;
       $('desk-buy').disabled=!d.manual_demo_available||!pairs.includes(select.value);
       $('desk-close').disabled=!d.manual_close_available;
@@ -123,14 +127,21 @@
   $('desk-symbol').addEventListener('change',()=>{loadCandles();refreshStatus();});
   $('desk-timeframe').addEventListener('change',loadCandles);
   $('desk-use-stop').addEventListener('change',()=>{$('desk-no-stop-warning').hidden=$('desk-use-stop').checked;});
+  $('desk-require-bot-signal').addEventListener('change',()=>{
+    $('desk-bot-signal-status').textContent=$('desk-require-bot-signal').checked
+      ? 'Order is blocked unless the active strategy has a fresh BUY signal for this market.'
+      : 'Optional check off. Account, risk, sizing, and position safeguards remain on.';
+  });
   $('desk-buy').addEventListener('click',async()=>{
     const symbol=$('desk-symbol').value;if(!status?.manual_demo_available||!symbol)return;
     const useStopLoss=$('desk-use-stop').checked;
     const stopText=useStopLoss?'A Binance Demo protective stop will be placed.':'NO STOP LOSS: losses can continue to grow without an automatic stop exit. You must monitor and close this position yourself.';
-    const confirmed=confirm(`Buy ${symbol} on Binance Demo using the bot's normal risk-based size? ${stopText} The position counts toward the configured position and account risk limits. Strategy sell signals will not close this manual position; the configured take-profit remains active. Fees, slippage, and outages can cause losses. No real funds will be used.`);
+    const requireBotSignal=$('desk-require-bot-signal').checked;
+    const signalText=requireBotSignal?' The active strategy must have a fresh BUY signal or the order will be refused.':' The active strategy BUY signal is not required.';
+    const confirmed=confirm(`Buy ${symbol} on Binance Demo using the bot's normal risk-based size?${signalText} ${stopText} Account, position, and execution checks still apply. Strategy sell signals will not close this manual position; the configured take-profit remains active. Fees, slippage, and outages can cause losses. No real funds will be used.`);
     if(!confirmed)return;
     const btn=$('desk-buy'),out=$('desk-order-status');btn.disabled=true;out.textContent=`Checking account and submitting Demo buy for ${symbol}…`;
-    try{const r=await fetch('/api/manual-demo-buy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,confirmed:true,use_stop_loss:useStopLoss,request_id:crypto.randomUUID().replaceAll('-','')})});const d=await r.json();out.textContent=d.message||(r.ok?'Demo order completed.':'No order was completed.');out.className='help '+(d.success?'positive':'negative');await refreshStatus();await loadCandles();}
+    try{const r=await fetch('/api/manual-demo-buy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,confirmed:true,use_stop_loss:useStopLoss,require_bot_buy_signal:requireBotSignal,request_id:crypto.randomUUID().replaceAll('-','')})});const d=await r.json();out.textContent=d.message||(r.ok?'Demo order completed.':'No order was completed.');out.className='help '+(d.success?'positive':'negative');await refreshStatus();await loadCandles();}
     catch(_){out.textContent='Order result could not be confirmed. Do not retry yet; check Positions, Logs, and Binance Demo order history.';out.className='help negative';}
     finally{await refreshStatus();}
   });

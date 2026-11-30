@@ -3005,7 +3005,10 @@ class TradingBot:
                 subject_pnl = f"${record.pnl:+,.2f}" if record.accounting_complete else "pending reconciliation"
                 self.send_notification(msg, subject=f"🔴 Bot SELL: {symbol} (P&L: {subject_pnl})")
 
-    def manual_demo_buy(self, symbol: str, request_id: str, use_stop_loss: bool = True) -> dict:
+    def manual_demo_buy(
+        self, symbol: str, request_id: str, use_stop_loss: bool = True,
+        require_bot_buy_signal: bool = False,
+    ) -> dict:
         """Open one operator-requested Demo position through normal risk and fill handling."""
         allowed_symbols = {pair.strip() for pair in self.config.strategy.trading_pairs}
         if not (self.config.exchange.paper_trading
@@ -3019,6 +3022,8 @@ class TradingBot:
             return {"success": False, "message": "The trade request could not be validated. Refresh and try again."}
         if not isinstance(use_stop_loss, bool):
             return {"success": False, "message": "Choose whether this Demo position should use a stop loss."}
+        if not isinstance(require_bot_buy_signal, bool):
+            return {"success": False, "message": "Choose whether the active strategy must confirm a BUY."}
         if not self._cycle_lock.acquire(timeout=10):
             return {"success": False, "message": "The bot is checking the account. Wait briefly and try again."}
         try:
@@ -3036,6 +3041,22 @@ class TradingBot:
                 return {"success": False, "message": "The Demo account did not pass reconciliation. No order was sent; review the account warning first."}
             if not self._last_reconciliation_ok or risk.store.unresolved_orders():
                 return {"success": False, "message": "Account reconciliation or an earlier order is still unresolved. No order was sent."}
+            if require_bot_buy_signal:
+                latest = self.last_signals.get(symbol)
+                timeframe_seconds = {"15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}.get(
+                    str(getattr(self.config.strategy, "timeframe", ""))
+                )
+                try:
+                    analyzed_at = datetime.fromisoformat(str(latest.get("timestamp", "")).replace("Z", "+00:00"))
+                    signal_age = (datetime.now(timezone.utc) - analyzed_at.astimezone(timezone.utc)).total_seconds()
+                except (AttributeError, TypeError, ValueError):
+                    latest, signal_age = None, float("inf")
+                max_signal_age = timeframe_seconds + (2 * getattr(self, "_worker_interval_seconds", 60)) if timeframe_seconds else 0
+                if not latest or not timeframe_seconds or signal_age < -60 or signal_age > max_signal_age:
+                    return {"success": False, "message": "The bot has no fresh strategy check for this market. No order was sent; wait for the next completed-candle check."}
+                if str(latest.get("signal", "")).upper() != "BUY":
+                    current_signal = str(latest.get("signal", "unknown")).upper()
+                    return {"success": False, "message": f"The active strategy currently says {current_signal}, not BUY. No order was sent."}
             decision_key = f"dashboard-manual-buy:{request_id.lower()}"
             client_id = self._client_order_id(symbol, "buy", decision_key)
             if risk.store.get_order(client_id):
@@ -3045,7 +3066,7 @@ class TradingBot:
                 Signal.BUY, symbol, 1.0,
                 "Manual Demo entry requested by operator",
                 {"manual_operator": True, "strategy": "manual_demo", "route": "manual_operator",
-                 "use_stop_loss": use_stop_loss},
+                 "use_stop_loss": use_stop_loss, "require_bot_buy_signal": require_bot_buy_signal},
             )
             self._handle_buy_signal(signal, decision_key=decision_key)
             position = risk.open_positions.get(symbol)
@@ -3064,6 +3085,7 @@ class TradingBot:
                 "stop_protected": bool(position.stop_order_id),
                 "accounting_complete": bool(position.accounting_complete),
                 "manual_operator": True,
+                "bot_buy_signal_required": require_bot_buy_signal,
             }
             try:
                 risk.store.append_event("manual_demo_buy_completed", details)

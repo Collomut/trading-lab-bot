@@ -1625,16 +1625,19 @@ class WebDashboard:
         symbol = payload.get("symbol")
         request_id = payload.get("request_id")
         use_stop_loss = payload.get("use_stop_loss", True)
+        require_bot_buy_signal = payload.get("require_bot_buy_signal", False)
         if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 32:
             return web.json_response({"success": False, "message": "Choose a valid configured market."}, status=400)
         if payload.get("confirmed") is not True:
             return web.json_response({"success": False, "message": "Confirm the Demo order before sending it."}, status=400)
         if not isinstance(use_stop_loss, bool):
             return web.json_response({"success": False, "message": "Choose whether to use a stop loss."}, status=400)
+        if not isinstance(require_bot_buy_signal, bool):
+            return web.json_response({"success": False, "message": "Choose whether the active strategy must confirm a BUY."}, status=400)
         self._status_cache = None
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(
-            None, self.bot.manual_demo_buy, symbol.strip(), request_id, use_stop_loss
+            None, self.bot.manual_demo_buy, symbol.strip(), request_id, use_stop_loss, require_bot_buy_signal
         )
         self._status_cache = None
         status = 200 if result.get("success") else 409

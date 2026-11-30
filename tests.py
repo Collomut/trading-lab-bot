@@ -1086,7 +1086,7 @@ class TestRiskManagementAndExecutionLimits(unittest.TestCase):
             bot = object.__new__(TradingBot)
             bot.config = SimpleNamespace(
                 exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
-                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"]),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"], timeframe="1h"),
             )
             bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
             bot.risk_manager.store.write_state("paper_environment", "demo")
@@ -2650,12 +2650,13 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot = object.__new__(TradingBot)
             bot.config = SimpleNamespace(
                 exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
-                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"]),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"], timeframe="1h"),
             )
             bot.exchange = SimpleNamespace(is_fallback_simulated=False)
             bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
             bot._cycle_lock = threading.Lock()
             bot._last_reconciliation_ok = False
+            bot.last_signals = {"BTC/USDT": {"signal": "BUY", "timestamp": datetime.now(timezone.utc).isoformat()}}
             bot._reconcile_exchange_state = Mock(side_effect=lambda: setattr(bot, "_last_reconciliation_ok", True) or True)
 
             def simulate_entry(signal, decision_key):
@@ -2669,10 +2670,13 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
                 position.stop_order_id = "demo-stop-1"
 
             bot._handle_buy_signal = Mock(side_effect=simulate_entry)
-            result = bot.manual_demo_buy("BTC/USDT", "0123456789abcdef0123456789abcdef")
+            result = bot.manual_demo_buy(
+                "BTC/USDT", "0123456789abcdef0123456789abcdef", require_bot_buy_signal=True
+            )
 
             self.assertTrue(result["success"])
             self.assertTrue(result["stop_protected"])
+            self.assertTrue(result["bot_buy_signal_required"])
             self.assertEqual(bot.risk_manager.open_positions["BTC/USDT"].route, "manual_operator")
             bot._reconcile_exchange_state.assert_called_once_with()
             bot._handle_buy_signal.assert_called_once()
@@ -2709,6 +2713,34 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertFalse(saved.should_stop_loss(1.0))
             saved.take_profit_price = 110.0
             self.assertEqual(bot.risk_manager.check_positions(lambda _symbol: 110.0), [("BTC/USDT", "TAKE-PROFIT triggered")])
+
+    def test_manual_demo_buy_optional_bot_signal_gate_blocks_hold_and_stale_signals(self):
+        for signal, analyzed_at, expected_fragment in (
+            ("HOLD", datetime.now(timezone.utc).isoformat(), "not BUY"),
+            ("BUY", (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(), "no fresh strategy check"),
+        ):
+            with self.subTest(signal=signal), TemporaryDirectory() as persistence_dir:
+                bot = object.__new__(TradingBot)
+                bot.config = SimpleNamespace(
+                    exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                    strategy=SimpleNamespace(trading_pairs=["BTC/USDT"], timeframe="1h"),
+                )
+                bot.exchange = SimpleNamespace(is_fallback_simulated=False)
+                bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+                bot._cycle_lock = threading.Lock()
+                bot._last_reconciliation_ok = False
+                bot.last_signals = {"BTC/USDT": {"signal": signal, "timestamp": analyzed_at}}
+                bot._reconcile_exchange_state = Mock(side_effect=lambda: setattr(bot, "_last_reconciliation_ok", True) or True)
+                bot._handle_buy_signal = Mock()
+
+                result = bot.manual_demo_buy(
+                    "BTC/USDT", "0123456789abcdef0123456789abcdef",
+                    require_bot_buy_signal=True,
+                )
+
+                self.assertFalse(result["success"])
+                self.assertIn(expected_fragment, result["message"])
+                bot._handle_buy_signal.assert_not_called()
 
     def test_explicit_no_stop_is_not_misreported_as_a_restored_exchange_stop(self):
         with TemporaryDirectory() as persistence_dir:
@@ -6323,6 +6355,8 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         self.assertIn("handle_manual_demo_buy", dashboard)
         self.assertIn("Manual buys are available only on Binance Demo", engine)
         self.assertIn('id="desk-use-stop" type="checkbox" checked', trade_desk)
+        self.assertIn('id="desk-require-bot-signal" type="checkbox"', trade_desk)
+        self.assertIn("require_bot_buy_signal:requireBotSignal", trade_desk)
         self.assertIn("NO STOP LOSS: losses can continue to grow", trade_desk)
         self.assertIn("use_stop_loss:useStopLoss", trade_desk)
         self.assertIn("operator-managed Demo position", engine)
