@@ -19,6 +19,7 @@ import hashlib
 import math
 import secrets
 import re
+from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from aiohttp import web
@@ -200,13 +201,44 @@ def verify_token(request, token: str) -> bool:
 def _is_same_origin(request) -> bool:
     origin = request.headers.get("Origin", "")
     referer = request.headers.get("Referer", "")
-    forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip()
-    request_origin = f"{forwarded_proto or request.scheme}://{request.host}".rstrip("/")
-    if origin:
-        return hmac.compare_digest(origin.rstrip("/"), request_origin)
-    if referer:
-        return referer.rstrip("/").startswith(request_origin + "/") or hmac.compare_digest(referer.rstrip("/"), request_origin)
-    return False
+    submitted = origin or referer
+    if not submitted:
+        return False
+
+    def normalized(value: str, *, allow_path: bool = False) -> tuple[str, str] | None:
+        try:
+            parsed = urlsplit(value)
+            if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+                return None
+            if parsed.username or parsed.password or parsed.fragment:
+                return None
+            if not allow_path and (parsed.path not in {"", "/"} or parsed.query):
+                return None
+            scheme = parsed.scheme.lower()
+            port = parsed.port
+            host = parsed.hostname.lower()
+            authority = host if port is None or (scheme, port) in {("http", 80), ("https", 443)} else f"{host}:{port}"
+            return scheme, authority
+        except (ValueError, TypeError):
+            return None
+
+    forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
+    scheme = forwarded_proto if forwarded_proto in {"http", "https"} else request.scheme
+    expected = {normalized(f"{scheme}://{request.host}")}
+
+    # Railway terminates TLS at its proxy. Its public hostname is the canonical
+    # HTTPS origin even when the application sees an internal host or port.
+    railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
+    if railway_domain:
+        expected.add(normalized(railway_domain if "://" in railway_domain else f"https://{railway_domain}"))
+    # Additional custom domains must be explicitly allowlisted, never inferred
+    # from an untrusted forwarded-host header.
+    for allowed in os.getenv("DASHBOARD_ALLOWED_ORIGINS", "").split(","):
+        if allowed.strip():
+            expected.add(normalized(allowed.strip()))
+
+    submitted_origin = normalized(submitted, allow_path=bool(referer and not origin))
+    return bool(submitted_origin and submitted_origin in expected)
 
 
 def _friendly_account_reconciliation_issue(halt_reason: str, fallback: str) -> str:

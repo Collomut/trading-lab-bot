@@ -5885,6 +5885,45 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             )
             self.assertFalse(self.dashboard._is_valid_origin(req_evil))
 
+    def test_csrf_accepts_railway_public_origin_behind_tls_proxy(self):
+        request = make_mocked_request(
+            "POST", "/api/login",
+            headers={
+                "Host": "trading-lab.internal:8080",
+                "X-Forwarded-Proto": "https",
+                "Origin": "https://trial-production-7ce1.up.railway.app",
+            },
+        )
+        with patch.dict(os.environ, {"RAILWAY_PUBLIC_DOMAIN": "trial-production-7ce1.up.railway.app"}):
+            self.assertTrue(self.dashboard._is_valid_origin(request))
+
+    def test_csrf_accepts_explicit_custom_origin_and_referer_paths(self):
+        custom_origin = make_mocked_request(
+            "POST", "/api/login",
+            headers={"Host": "internal:8080", "X-Forwarded-Proto": "https", "Origin": "https://marketlab.net.eu.org"},
+        )
+        with patch.dict(os.environ, {"DASHBOARD_ALLOWED_ORIGINS": "https://marketlab.net.eu.org"}):
+            self.assertTrue(self.dashboard._is_valid_origin(custom_origin))
+
+        same_origin_referer = make_mocked_request(
+            "POST", "/api/login",
+            headers={"Host": "localhost:8080", "Referer": "http://LOCALHOST:8080/glossary?from=menu"},
+        )
+        self.assertTrue(self.dashboard._is_valid_origin(same_origin_referer))
+
+    def test_csrf_does_not_trust_attacker_controlled_forwarded_host(self):
+        request = make_mocked_request(
+            "POST", "/api/login",
+            headers={
+                "Host": "trading-lab.internal:8080",
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "attacker.example",
+                "Origin": "https://attacker.example",
+            },
+        )
+        with patch.dict(os.environ, clear=True):
+            self.assertFalse(self.dashboard._is_valid_origin(request))
+
     def test_trades_summary_and_export_endpoints(self):
         with TemporaryDirectory() as persistence_dir:
             tmp = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
