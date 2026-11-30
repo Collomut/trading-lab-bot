@@ -1715,7 +1715,11 @@ class WebDashboard:
                 "channels": channel_results,
             })
         except Exception as exc:
-            return web.json_response({"success": False, "message": str(exc)}, status=500)
+            logger.error("Dashboard test notification failed (%s)", type(exc).__name__)
+            return web.json_response({
+                "success": False,
+                "message": "Notification test failed. Check service logs for the sanitized error type.",
+            }, status=500)
 
     async def handle_account_diagnostic(self, request):
         loop = asyncio.get_event_loop()

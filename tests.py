@@ -5850,6 +5850,27 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             elif name != "login":
                 self.fail(f"Expected scripts in {name} to verify CSP nonces")
 
+    def test_notification_exception_does_not_echo_credentials_to_dashboard(self):
+        self.dashboard.config.enable_notifications = True
+        self.dashboard.config.alert_email = "owner@example.test"
+        self.dashboard.config.smtp_host = "smtp.example.test"
+        request = make_mocked_request(
+            "POST", "/api/test-notification",
+            headers={"Host": "localhost:8080", "Origin": "http://localhost:8080"},
+        )
+
+        class InlineLoop:
+            async def run_in_executor(self, _executor, function):
+                return function()
+
+        secret = "smtp_password=do-not-expose-this-value"
+        with patch("dashboard.asyncio.get_event_loop", return_value=InlineLoop()):
+            with patch.object(self.dashboard.bot, "send_notification", side_effect=RuntimeError(secret)):
+                response = _run_immediate_async_handler(self.dashboard.handle_test_notification(request))
+        self.assertEqual(response.status, 500)
+        self.assertNotIn(secret, response.text)
+        self.assertIn("sanitized error type", response.text)
+
     def test_csrf_same_origin_validation(self):
         with patch.dict(os.environ, {"DASHBOARD_TOKEN": "secret123"}):
             req_valid = make_mocked_request(
