@@ -5801,6 +5801,28 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual(response.text, "viewer")
 
+    def test_viewer_glossary_uses_role_aware_navigation(self):
+        from dashboard import dashboard_auth
+
+        session_id = _issue_dashboard_session("viewer")
+        request = make_mocked_request(
+            "GET", "/terms",
+            headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={session_id}"},
+        )
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
+            response = _run_immediate_async_handler(
+                dashboard_auth(request, self.dashboard.handle_terms)
+            )
+
+        self.assertEqual(response.status, 200)
+        self.assertIn('<body data-dashboard-role="viewer">', response.text)
+        self.assertIn('class="viewer-access-banner">Viewer access</div>', response.text)
+        self.assertIn('class="session-logout" href="/logout"', response.text)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        stylesheet = (Path("templates") / "app.css").read_text(encoding="utf-8")
+        for path in ("/trade-desk", "/positions", "/history", "/experiments"):
+            self.assertIn(f'body[data-dashboard-role="viewer"] .nav-link[href="{path}"]', stylesheet)
+
     def test_logged_out_dashboard_exposes_only_login_and_liveness(self):
         from dashboard import dashboard_auth
 

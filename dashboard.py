@@ -391,12 +391,7 @@ class WebDashboard:
 
     async def handle_terms(self, request):
         """Serve the terms and glossary page."""
-        html_path = Path(__file__).parent / "templates" / "glossary.html"
-        if not html_path.exists():
-            return web.Response(text="<h1>Terms template not found</h1>", content_type="text/html")
-        with open(html_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        return web.Response(text=_nonce_html(content, request["csp_nonce"]), content_type="text/html")
+        return await self._serve_page("glossary.html", request)
 
     async def handle_positions(self, request):
         return await self._serve_page("positions.html", request)
