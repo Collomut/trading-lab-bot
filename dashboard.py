@@ -18,6 +18,7 @@ import hmac
 import hashlib
 import math
 import secrets
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from aiohttp import web
@@ -33,6 +34,7 @@ _LOGIN_FAILURES: dict[str, list[float]] = {}
 _LOGIN_WINDOW_SECONDS = 900
 _LOGIN_MAX_FAILURES = 5
 _SESSION_COOKIE = "dashboard_session"
+_SECURE_SESSION_COOKIE = "__Host-dashboard_session"
 _SESSION_TTL_SECONDS = 30 * 60
 _DASHBOARD_SESSIONS: dict[str, tuple[str, int]] = {}
 
@@ -44,18 +46,11 @@ LOGIN_HTML = """<!doctype html>
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Operator Login · Trading Lab</title>
   <link rel="stylesheet" href="/assets/app.css?v=m8">
-  <script src="/assets/app.js?v=m8" defer></script>
 </head>
 <body>
 <nav>
   <div class="nav-inner">
-    <a class="brand" href="/">TRADING LAB</a>
-    <div class="nav-links">
-      <a class="nav-link" href="/terms">Glossary</a>
-    </div>
-    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme">
-      <span aria-hidden="true">◐</span><span data-theme-label>Dark mode</span>
-    </button>
+    <span class="brand">TRADING LAB</span>
   </div>
 </nav>
 <main class="container" style="max-width: 480px; margin-top: 40px;">
@@ -71,22 +66,40 @@ LOGIN_HTML = """<!doctype html>
         <input type="password" id="token-input" name="token" required autofocus autocomplete="current-password" placeholder="Enter your access token" style="width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 14px; background: var(--soft); border: 1px solid var(--line); border-radius: 6px; color: var(--ink);">
       </div>
       <button type="submit" class="button" style="width: 100%; justify-content: center; padding: 11px;">Enter Dashboard</button>
-      <div id="login-error" class="help error-text" style="margin-top: 10px; text-align: center;"></div>
+      <div id="login-error" class="help error-text" style="margin-top: 10px; text-align: center;"><!--LOGIN_ERROR--></div>
     </form>
-    <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); text-align: center;">
-      New to trading? <a href="/terms" style="text-decoration: underline;">Read the beginner's glossary</a> without logging in.
-    </div>
   </div>
 </main>
-<script>
-const params = new URLSearchParams(window.location.search);
-if (params.get('error')) {
-  document.getElementById('login-error').textContent = 'Invalid access token. Please check your Railway environment variables.';
-}
-</script>
 </body>
 </html>
 """
+
+
+def _nonce_html(html: str, nonce: str) -> str:
+    """Attach the per-response CSP nonce to scripts, including inline page code."""
+    return re.sub(r"<script(?=\s|>)", f'<script nonce="{nonce}"', html, flags=re.IGNORECASE)
+
+
+def _apply_security_headers(response, request, nonce: str):
+    """Set consistent browser protections on public and authenticated responses."""
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        f"script-src 'self' 'nonce-{nonce}'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; font-src 'self' data:; "
+        "connect-src 'self'; object-src 'none'; base-uri 'self'; "
+        "frame-ancestors 'none'; form-action 'self'"
+    )
+    forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
+    if forwarded_proto == "https" or request.scheme == "https":
+        # Do not include subdomains: Railway's shared domain is not ours to HSTS-pin.
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
 
 
 def _session_digest(session_id: str) -> str:
@@ -128,6 +141,20 @@ def _revoke_dashboard_session(session_id: str) -> None:
         _DASHBOARD_SESSIONS.pop(_session_digest(session_id), None)
 
 
+def _request_is_secure(request) -> bool:
+    forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
+    return forwarded_proto == "https" or request.scheme == "https"
+
+
+def _session_cookie_name(request) -> str:
+    # __Host cookies require Secure + Path=/ and cannot be set for local HTTP.
+    return _SECURE_SESSION_COOKIE if _request_is_secure(request) else _SESSION_COOKIE
+
+
+def _request_session_id(request) -> str:
+    return request.cookies.get(_session_cookie_name(request), "")
+
+
 def _provided_dashboard_token(request) -> str:
     header_token = request.headers.get("X-Dashboard-Token", "").strip()
     if header_token:
@@ -145,7 +172,7 @@ def _provided_dashboard_token(request) -> str:
 
 
 def _dashboard_role(request) -> str | None:
-    role = _dashboard_session_role(request.cookies.get(_SESSION_COOKIE, ""))
+    role = _dashboard_session_role(_request_session_id(request))
     if role:
         return role
     presented = _provided_dashboard_token(request)
@@ -214,11 +241,28 @@ def _friendly_account_reconciliation_issue(halt_reason: str, fallback: str) -> s
 @web.middleware
 async def dashboard_auth(request, handler):
     """Protect dashboard data and enforce read-only viewer access."""
+    nonce = secrets.token_urlsafe(18)
+    request["csp_nonce"] = nonce
+    try:
+        response = await _dashboard_auth_request(request, handler, nonce)
+    except web.HTTPException as exc:
+        response = exc
+    except Exception as exc:
+        logger.error("Dashboard request failed (%s)", type(exc).__name__)
+        response = web.Response(text="Dashboard request failed.", status=500)
+    _apply_security_headers(response, request, nonce)
+    return response
+
+
+async def _dashboard_auth_request(request, handler, nonce: str):
     token = os.getenv("DASHBOARD_TOKEN", "")
     path = request.path
-    if (path.startswith("/assets/") or path == "/terms" or
-            path == "/login" or path == "/api/login" or path == "/logout" or
-            path.startswith("/health/")):
+    # These are the only unauthenticated routes: login, static login assets,
+    # and Railway's minimal process-liveness probe. Glossary and readiness are private.
+    if (path.startswith("/assets/") or path == "/api/login"
+            or path == "/logout" or path == "/health/liveness"):
+        if path == "/api/login" and request.method != "POST":
+            return web.Response(status=405, headers={"Allow": "POST"})
         return await handler(request)
 
     if not token:
@@ -228,37 +272,22 @@ async def dashboard_auth(request, handler):
     if not role:
         if path.startswith("/api/"):
             return web.json_response({"error": "Unauthorized: a valid dashboard access token is required"}, status=401)
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Basic "):
-            raise web.HTTPUnauthorized(headers={"WWW-Authenticate": 'Basic realm="Trading Bot", charset="UTF-8"'})
-        return web.Response(
-            text=LOGIN_HTML,
-            content_type="text/html",
-            status=200,
-            headers={
-                "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
-                "Pragma": "no-cache",
-                "Expires": "0",
-            }
-        )
+        error = "Invalid access token." if request.query.get("error") == "1" else ""
+        html = LOGIN_HTML.replace("<!--LOGIN_ERROR-->", error)
+        html = _nonce_html(html, nonce)
+        return web.Response(text=html, content_type="text/html", status=200)
 
     request["dashboard_role"] = role
     if role == "viewer":
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             return web.json_response({"error": "Viewer access is read-only."}, status=403)
-        allowed_viewer_paths = {"/", "/logs", "/strategy", "/terms", "/api/status", "/api/logs", "/api/candles"}
+        allowed_viewer_paths = {"/", "/logs", "/strategy", "/terms", "/logout", "/api/status", "/api/logs", "/api/candles"}
         if path not in allowed_viewer_paths:
             return web.Response(text="This page contains private account or trade details and is available to the account owner only.", status=403, content_type="text/plain")
 
-    if request.method not in {"GET", "HEAD", "OPTIONS"} and request.cookies.get(_SESSION_COOKIE) and not _is_same_origin(request):
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and _request_session_id(request) and not _is_same_origin(request):
         return web.json_response({"error": "Same-origin request required"}, status=403)
-    response = await handler(request)
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["Content-Security-Policy"] = "default-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data:; connect-src 'self';"
-    return response
+    return await handler(request)
 
 
 class WebDashboard:
@@ -329,7 +358,7 @@ class WebDashboard:
             return web.Response(text="<h1>Terms template not found</h1>", content_type="text/html")
         with open(html_path, "r", encoding="utf-8") as f:
             content = f.read()
-        return web.Response(text=content, content_type="text/html")
+        return web.Response(text=_nonce_html(content, request["csp_nonce"]), content_type="text/html")
 
     async def handle_positions(self, request):
         return await self._serve_page("positions.html", request)
@@ -364,6 +393,7 @@ class WebDashboard:
         page = page.replace("</div></nav>", '<a class="session-logout" href="/logout">Log out</a></div></nav>', 1)
         if role == "viewer":
             page = page.replace("</nav>", '</nav><div class="viewer-access-banner">Viewer access</div>', 1)
+        page = _nonce_html(page, request["csp_nonce"])
         resp = web.Response(text=page, content_type="text/html")
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         resp.headers["Pragma"] = "no-cache"
@@ -529,8 +559,7 @@ class WebDashboard:
 
     @staticmethod
     def _secure_cookie(request) -> bool:
-        forwarded_proto = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
-        return forwarded_proto == "https" or request.scheme == "https"
+        return _request_is_secure(request)
 
     async def handle_login(self, request):
         token = os.getenv("DASHBOARD_TOKEN", "")
@@ -539,10 +568,20 @@ class WebDashboard:
             raise web.HTTPServiceUnavailable(text="Dashboard access is disabled because its access token is not configured")
         now = time.monotonic()
         ip = request.remote or "unknown"
+        for stale_ip, stamps in list(_LOGIN_FAILURES.items()):
+            recent = [stamp for stamp in stamps if now - stamp < _LOGIN_WINDOW_SECONDS]
+            if recent:
+                _LOGIN_FAILURES[stale_ip] = recent
+            else:
+                _LOGIN_FAILURES.pop(stale_ip, None)
+        if len(_LOGIN_FAILURES) >= 10_000 and ip not in _LOGIN_FAILURES:
+            return web.Response(text="Too many login attempts; try again later", status=429)
         failures = [stamp for stamp in _LOGIN_FAILURES.get(ip, []) if now - stamp < _LOGIN_WINDOW_SECONDS]
         _LOGIN_FAILURES[ip] = failures
         if len(failures) >= _LOGIN_MAX_FAILURES:
             raise web.HTTPTooManyRequests(text="Too many login attempts; try again later")
+        if (request.headers.get("Origin") or request.headers.get("Referer")) and not _is_same_origin(request):
+            return web.Response(text="Sign-in request origin was not accepted.", status=403)
         data = await request.post()
         submitted = data.get("token", "").strip()
         role = None
@@ -557,7 +596,8 @@ class WebDashboard:
                 session_id = _issue_dashboard_session(role)
             except ValueError:
                 raise web.HTTPServiceUnavailable(text="Dashboard sign-in is temporarily unavailable")
-            resp.set_cookie(_SESSION_COOKIE, session_id, max_age=_SESSION_TTL_SECONDS, path="/", httponly=True, secure=self._secure_cookie(request), samesite="Strict")
+            secure = self._secure_cookie(request)
+            resp.set_cookie(_session_cookie_name(request), session_id, path="/", httponly=True, secure=secure, samesite="Strict")
             resp.del_cookie("dashboard_token", path="/")
             return resp
         failures.append(now)
@@ -566,8 +606,9 @@ class WebDashboard:
 
     async def handle_logout(self, request):
         resp = web.HTTPFound("/")
-        _revoke_dashboard_session(request.cookies.get(_SESSION_COOKIE, ""))
+        _revoke_dashboard_session(_request_session_id(request))
         resp.del_cookie(_SESSION_COOKIE, path="/")
+        resp.del_cookie(_SECURE_SESSION_COOKIE, path="/", secure=True)
         resp.del_cookie("dashboard_token", path="/")
         return resp
 

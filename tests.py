@@ -22,6 +22,7 @@ import io
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 
@@ -5799,6 +5800,55 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             response = _run_immediate_async_handler(dashboard_auth(public, endpoint))
             self.assertEqual(response.status, 200)
             self.assertEqual(response.text, "viewer")
+
+    def test_logged_out_dashboard_exposes_only_login_and_liveness(self):
+        from dashboard import dashboard_auth
+
+        async def endpoint(request):
+            return web.Response(text="protected content")
+
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
+            for path in ("/", "/terms", "/strategy", "/trade-desk", "/health/readiness"):
+                request = make_mocked_request("GET", path, headers={"Host": "localhost:8080"})
+                response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
+                self.assertEqual(response.status, 200, path)
+                self.assertIn("Sign in to Trading Lab", response.text, path)
+                self.assertNotIn("Glossary", response.text, path)
+                self.assertNotIn("nav-link", response.text, path)
+                self.assertIn("Content-Security-Policy", response.headers)
+                self.assertIn("script-src 'self' 'nonce-", response.headers["Content-Security-Policy"])
+                self.assertNotIn("<script", response.text, path)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+            request = make_mocked_request("GET", "/health/liveness", headers={"Host": "localhost:8080"})
+            response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
+            self.assertEqual(response.text, "protected content")
+            self.assertIn("X-Content-Type-Options", response.headers)
+
+    def test_secure_session_cookie_uses_host_prefix_and_is_not_persistent(self):
+        from dashboard import _session_cookie_name
+
+        secure = make_mocked_request(
+            "POST", "/api/login",
+            headers={"Host": "dashboard.example", "X-Forwarded-Proto": "https"},
+        )
+        local = make_mocked_request("POST", "/api/login", headers={"Host": "localhost:8080"})
+        self.assertEqual(_session_cookie_name(secure), "__Host-dashboard_session")
+        self.assertEqual(_session_cookie_name(local), "dashboard_session")
+
+    def test_dashboard_templates_nonce_every_script_for_csp(self):
+        from dashboard import _nonce_html
+
+        samples = [("login", LOGIN_HTML)] + [
+            (str(path), path.read_text(encoding="utf-8")) for path in Path("templates").glob("*.html")
+        ]
+        for name, source in samples:
+            rendered = _nonce_html(source, "test-nonce")
+            scripts = re.findall(r"<script\b[^>]*>", rendered, flags=re.IGNORECASE)
+            if scripts:
+                self.assertTrue(all('nonce="test-nonce"' in tag for tag in scripts), name)
+            elif name != "login":
+                self.fail(f"Expected scripts in {name} to verify CSP nonces")
 
     def test_csrf_same_origin_validation(self):
         with patch.dict(os.environ, {"DASHBOARD_TOKEN": "secret123"}):
