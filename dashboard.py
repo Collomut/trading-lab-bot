@@ -958,6 +958,10 @@ class WebDashboard:
                 and self.bot._last_reconciliation_ok
                 and not unresolved_orders
             ),
+            "manual_operator_positions_present": bool(positions) and all(
+                position.get("route", "") == "manual_operator"
+                for position in positions.values()
+            ),
             "demo_reset_review_available": bool(
                 self.config.exchange.paper_trading
                 and self.config.exchange.paper_environment == "demo"
@@ -1290,10 +1294,15 @@ class WebDashboard:
         position_values = positions.values() if isinstance(positions, dict) else positions
         position_values = list(position_values or [])
         manual_policy_review = WebDashboard._manual_policy_position_review(risk, positions)
+        operator_positions_only = bool(position_values) and all(
+            (position.get("route", "") if isinstance(position, dict)
+             else getattr(position, "route", "")) == "manual_operator"
+            for position in position_values
+        )
         return bool(
             getattr(risk, "_is_halted", False)
             and RiskManager.is_reviewed_clear_halt(reason)
-            and (not position_values or manual_policy_review)
+            and (not position_values or manual_policy_review or operator_positions_only)
             and not unresolved_orders
             and account_available
             and (exchange_reconciled or stop_review)
@@ -1316,7 +1325,12 @@ class WebDashboard:
             return "Binance account reconciliation has not passed. Select Reconcile orders only; it sends no order and keeps entries paused."
         position_values = positions.values() if isinstance(positions, dict) else positions
         position_values = list(position_values or [])
-        if position_values and not WebDashboard._manual_policy_position_review(risk, positions):
+        operator_positions_only = bool(position_values) and all(
+            (position.get("route", "") if isinstance(position, dict)
+             else getattr(position, "route", "")) == "manual_operator"
+            for position in position_values
+        )
+        if position_values and not operator_positions_only and not WebDashboard._manual_policy_position_review(risk, positions):
             return "A bot-managed position is still open. Review it on Positions; the bot keeps monitoring it while new entries stay paused."
         return "The safety review is not available yet. Refresh the dashboard and run an account check; entries remain paused."
 

@@ -4234,16 +4234,15 @@ class TradingBot:
             return False, "The trading worker is busy. Wait for the current account check and try again."
         try:
             halt_reason = self.risk_manager._halt_reason
-            stale_policy_halt = halt_reason.startswith("Existing position uses a different exit policy")
             operator_managed_positions_only = bool(self.risk_manager.open_positions) and all(
                 getattr(position, "route", "") == "manual_operator"
                 for position in self.risk_manager.open_positions.values()
             )
-            allow_operator_managed_positions = stale_policy_halt and operator_managed_positions_only
             reviewable_halt = (
                 self.risk_manager._is_halted
                 and self.risk_manager.is_reviewed_clear_halt(halt_reason)
             )
+            allow_operator_managed_positions = reviewable_halt and operator_managed_positions_only
             pending_unbaselined_stop = self._pending_unbaselined_stop_review()
             if self.risk_manager._is_halted and pending_unbaselined_stop:
                 reviewable_halt = True

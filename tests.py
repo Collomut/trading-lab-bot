@@ -2779,7 +2779,7 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertIn("BTC/USDT", bot.risk_manager.open_positions)
             self.assertFalse(bot.risk_manager._is_halted)
 
-    def test_reviewed_stale_policy_halt_can_resume_with_reconciled_manual_position(self):
+    def test_reviewed_halt_can_resume_with_reconciled_operator_managed_position(self):
         with TemporaryDirectory() as persistence_dir:
             risk = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
             risk.open_position(
@@ -2803,6 +2803,47 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertIn("BTC/USDT", risk.open_positions)
             self.assertEqual(risk.open_positions["BTC/USDT"].stop_policy, "operator_no_stop")
             bot._reconcile_exchange_state.assert_called_once()
+
+    def test_reconciled_buy_order_halt_can_resume_while_manual_position_remains_open(self):
+        with TemporaryDirectory() as persistence_dir:
+            risk = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            risk.open_position(
+                "BTC/USDT", 50000.0, 0.01, route="manual_operator",
+                stop_policy="operator_no_stop",
+            )
+            risk.halt("Buy order state requires reconciliation for SOL/USDT")
+            bot = object.__new__(TradingBot)
+            bot.risk_manager = risk
+            bot._cycle_lock = threading.Lock()
+            bot._last_account_error = ""
+            bot._pending_unbaselined_stop_review = Mock(return_value=None)
+            bot._reconcile_exchange_state = Mock(return_value=True)
+
+            success, message = bot.resume_entries(acknowledge_manual_halt=True)
+
+            self.assertTrue(success, message)
+            self.assertFalse(risk._is_halted)
+            self.assertEqual(risk.entry_mode(), "ACTIVE")
+            self.assertIn("BTC/USDT", risk.open_positions)
+            self.assertEqual(risk.open_positions["BTC/USDT"].stop_policy, "operator_no_stop")
+            bot._reconcile_exchange_state.assert_called_once_with(allow_manual_review_rebaseline=True)
+
+    def test_reviewed_order_halt_still_blocks_resume_with_bot_managed_position(self):
+        with TemporaryDirectory() as persistence_dir:
+            risk = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            risk.open_position("BTC/USDT", 50000.0, 0.01, route="uptrend")
+            risk.halt("Buy order state requires reconciliation for SOL/USDT")
+            bot = object.__new__(TradingBot)
+            bot.risk_manager = risk
+            bot._cycle_lock = threading.Lock()
+            bot._last_account_error = ""
+            bot._pending_unbaselined_stop_review = Mock(return_value=None)
+
+            success, message = bot.resume_entries(acknowledge_manual_halt=True)
+
+            self.assertFalse(success)
+            self.assertIn("positions or unresolved orders", message)
+            self.assertTrue(risk._is_halted)
 
     def test_no_stop_position_does_not_claim_native_stop_placement(self):
         with TemporaryDirectory() as persistence_dir:
@@ -6306,7 +6347,7 @@ class TestDashboardAuthMiddleware(unittest.TestCase):
             risk, [], account_available=True, exchange_reconciled=False, unresolved_orders=[]
         ))
 
-    def test_reconciled_order_intent_halt_offers_review_only_when_flat_and_clean(self):
+    def test_reconciled_order_intent_halt_offers_review_when_flat_or_manual_positions_are_clean(self):
         risk = SimpleNamespace(
             _is_halted=True,
             _halt_reason="Unresolved order intent exists; exchange reconciliation required",
@@ -6320,8 +6361,14 @@ class TestDashboardAuthMiddleware(unittest.TestCase):
         self.assertFalse(WebDashboard._manual_resume_available(
             risk, [], account_available=True, exchange_reconciled=True, unresolved_orders=[object()]
         ))
+        manual_position = {"route": "manual_operator", "stop_policy": "operator_no_stop"}
+        self.assertTrue(WebDashboard._manual_resume_available(
+            risk, {"BTC/USDT": manual_position}, account_available=True,
+            exchange_reconciled=True, unresolved_orders=[]
+        ))
         self.assertFalse(WebDashboard._manual_resume_available(
-            risk, [object()], account_available=True, exchange_reconciled=True, unresolved_orders=[]
+            risk, {"BTC/USDT": {"route": "uptrend"}}, account_available=True,
+            exchange_reconciled=True, unresolved_orders=[]
         ))
         self.assertFalse(WebDashboard._manual_resume_available(
             risk, [], account_available=False, exchange_reconciled=True, unresolved_orders=[]

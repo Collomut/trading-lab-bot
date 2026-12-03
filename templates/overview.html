@@ -1191,6 +1191,7 @@ async function refreshStatus() {
     action.textContent = manualResume ? 'Review & resume' : haltLocked ? 'Safety halt active' : paused ? 'Resume entries' : 'Pause entries';
     action.dataset.manualReview = manualResume ? '1' : '0';
     action.dataset.manualPositionRecovery = d.manual_position_policy_recovery_available ? '1' : '0';
+    action.dataset.manualOperatorPositions = d.manual_operator_positions_present ? '1' : '0';
     action.dataset.intent = (paused || manualResume) ? 'resume' : 'pause';
     action.disabled = haltLocked || (paused && !d.resume_available && !manualResume);
 
@@ -1287,7 +1288,10 @@ $('entry-control').addEventListener('click', async () => {
   const paused = $('entry-control').dataset.intent === 'resume';
   const manualReview = paused && $('entry-control').dataset.manualReview === '1';
   const manualPositionRecovery = $('entry-control').dataset.manualPositionRecovery === '1';
-  if (manualReview && !confirm(manualPositionRecovery
+  const manualOperatorPositions = $('entry-control').dataset.manualOperatorPositions === '1';
+  if (manualReview && !confirm(manualOperatorPositions
+    ? 'Confirm you reviewed the Binance Demo account and all open manual positions. Manual positions will remain open with their current stop-loss choices and stay under your control; the bot will not change their exit policy. This will not place an order. New bot entries resume only after account reconciliation passes; position limits and risk checks still apply.'
+    : manualPositionRecovery
     ? 'Confirm you reviewed the Binance Demo account. Your manual position will stay open with its selected stop-loss setting. This only clears the stale exit-profile halt after account reconciliation; it does not place an order. Daily and drawdown limits remain active.'
     : 'Confirm you reviewed the configured Demo account, checked any unmatched asset balances, and verified there are no open bot-managed positions or unresolved orders. If a traded asset was missing from the saved starting balance, the current account balance will be recorded as the new baseline. This will not place an order. A consecutive-loss review resets only that streak; daily and drawdown limits remain active.')) return;
   if (paused && !manualReview && !confirm('Reconcile the configured paper account and resume new entries? Resume will be blocked if the account or any safety check is unhealthy.')) return;

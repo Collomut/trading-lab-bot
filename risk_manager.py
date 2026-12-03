@@ -858,10 +858,10 @@ class RiskManager:
 
         Only halt reasons in REVIEWED_CLEAR_HALT_PREFIXES may be cleared here;
         state-integrity and other halts remain hard latches. Callers
-        (resume_entries) must already have verified a clean, reconciled, flat
-        account with no unresolved orders before invoking this method. The one
-        exception is a stale exit-policy mismatch halt on explicitly
-        operator-managed positions, which may remain open after reconciliation.
+        (resume_entries) must already have verified a clean, reconciled account
+        with no unresolved orders. Open positions may remain only when every
+        position is explicitly operator-managed; those positions retain their
+        selected exit policy and are not converted into bot-managed positions.
         """
         if not self._is_halted:
             return False
@@ -872,8 +872,6 @@ class RiskManager:
             if not allow_operator_managed_positions or any(
                     getattr(position, "route", "") != "manual_operator"
                     for position in self.open_positions.values()):
-                return False
-            if not reason.startswith("Existing position uses a different exit policy"):
                 return False
         loss_limit_halt = reason.startswith(("Consecutive loss limit reached", "Consecutive loss limit persists"))
         rolling_drawdown_halt = self.is_rolling_drawdown_halt(reason)
