@@ -333,9 +333,21 @@ async def _dashboard_auth_request(request, handler, nonce: str):
     return await handler(request)
 
 
+def dashboard_bind_host():
+    """Use loopback locally and a platform-facing bind inside Railway."""
+    configured = os.getenv("DASHBOARD_HOST", "").strip()
+    if configured:
+        return configured
+    railway = any(os.getenv(name) for name in (
+        "RAILWAY_ENVIRONMENT", "RAILWAY_PUBLIC_DOMAIN", "RAILWAY_PROJECT_ID",
+    ))
+    return "0.0.0.0" if railway else "127.0.0.1"
+
+
 class WebDashboard:
     def __init__(self, port: int = None):
         self.port = port or int(os.getenv("PORT", 5000))
+        self.host = dashboard_bind_host()
         self.config = BotConfig()
         self.bot = TradingBot(self.config)
         # Live manual trades use their own exchange connector and order ledger;
@@ -1028,6 +1040,14 @@ class WebDashboard:
 
         incomplete_sell_events = [t for t in sell_events if not is_reconciled_trade(t)]
         completed_sells = [t for t in sell_events if t not in incomplete_sell_events]
+        closed_trade_review_candidates = []
+        if (self.config.exchange.paper_trading
+                and self.config.exchange.paper_environment == "demo"
+                and not is_fallback_sim):
+            try:
+                closed_trade_review_candidates = self.bot._pending_external_close_accounting()
+            except Exception:
+                closed_trade_review_candidates = []
         realized_pnl = sum(float(t.get("pnl", 0.0)) for t in completed_sells)
         total_fees = sum(float(t.get("fee") or 0.0) for t in completed_sells)
         total_gain_loss = (
@@ -1131,11 +1151,12 @@ class WebDashboard:
                 }
             ),
             "closed_trade_accounting_review_available": bool(
-                self.config.exchange.paper_trading
-                and self.config.exchange.paper_environment == "demo"
-                and not is_fallback_sim
-                and len(getattr(self.bot, "_pending_external_close_accounting", lambda: [])()) == 1
+                closed_trade_review_candidates
             ),
+            "closed_trade_accounting_review_order_ids": [
+                {"symbol": item[0], "sell_order_id": str(item[2])}
+                for item in closed_trade_review_candidates
+            ],
             "latest_signals": self.bot.last_signals,
             "max_positions": self.config.risk.max_open_positions,
             "risk_per_trade_pct": self.config.risk.max_risk_per_trade,
@@ -1952,9 +1973,21 @@ class WebDashboard:
     async def handle_reconcile_closed_trade(self, request):
         if not self._is_valid_origin(request):
             return web.json_response({"error": "Same-origin request required."}, status=403)
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"success": False, "message": "Choose a closed trade to review."}, status=400)
+        symbol = payload.get("symbol") if isinstance(payload, dict) else None
+        sell_order_id = payload.get("sell_order_id") if isinstance(payload, dict) else None
+        if (not isinstance(symbol, str) or len(symbol) > 32
+                or not isinstance(sell_order_id, str) or not sell_order_id.isdigit()
+                or len(sell_order_id) > 32):
+            return web.json_response({"success": False, "message": "Choose a valid closed trade."}, status=400)
         self._status_cache = None
         loop = asyncio.get_event_loop()
-        result = await loop.run_in_executor(None, self.bot.reconcile_closed_external_trade)
+        result = await loop.run_in_executor(
+            None, self.bot.reconcile_closed_external_trade, symbol, sell_order_id,
+        )
         self._status_cache = None
         return web.json_response(result, status=200 if result.get("success") else 409)
 
@@ -2108,7 +2141,7 @@ class WebDashboard:
 
     def run(self):
         print(f"\n🚀 Trading Bot Web Dashboard launching on port {self.port}...")
-        web.run_app(self.app, host="0.0.0.0", port=self.port)
+        web.run_app(self.app, host=self.host, port=self.port)
 
 
 if __name__ == "__main__":

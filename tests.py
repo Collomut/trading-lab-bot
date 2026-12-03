@@ -44,6 +44,7 @@ for _k in (
     "EXCHANGE", "API_KEY", "API_SECRET", "DEMO_API_KEY", "DEMO_API_SECRET",
     "PAPER_TRADING", "PAPER_ENVIRONMENT", "FALLBACK_TO_SIMULATION", "ALLOW_LIVE_TRADING",
     "LIVE_API_KEY", "LIVE_API_SECRET",
+    "DASHBOARD_HOST", "RAILWAY_ENVIRONMENT", "RAILWAY_PUBLIC_DOMAIN", "RAILWAY_PROJECT_ID",
     "LOG_LEVEL", "LOG_FILE",
 ):
     os.environ.pop(_k, None)
@@ -69,7 +70,7 @@ from aiohttp.web import HTTPNotFound
 from bot_engine import TradingBot, manual_order_error_message
 from config import BotConfig, ExchangeConfig, RiskConfig, StrategyConfig
 from dashboard import (
-    LOGIN_HTML, WebDashboard, verify_token, _friendly_account_reconciliation_issue,
+    LOGIN_HTML, WebDashboard, dashboard_bind_host, verify_token, _friendly_account_reconciliation_issue,
     _issue_dashboard_session, _dashboard_session_role, _revoke_dashboard_session,
 )
 from exchange import (
@@ -5467,7 +5468,17 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             candidates = bot._pending_external_close_accounting()
             self.assertEqual(len(candidates), 1)
             self.assertEqual(candidates[0][1:3], ("9493199775", "9504747443"))
-            result = bot.reconcile_closed_external_trade()
+            # Multiple pending closes must not disable every review action. A
+            # no-selection request stays fail-closed, while the explicitly
+            # selected saved sell is reviewed independently.
+            with patch.object(bot, "_pending_external_close_accounting", return_value=[
+                candidates[0], ("SOL/USDT", "111", "222", {}),
+            ]):
+                ambiguous = bot.reconcile_closed_external_trade()
+                self.assertFalse(ambiguous["success"])
+                self.assertIn("not uniquely eligible", ambiguous["message"])
+                bot.exchange.fetch_account_snapshot.assert_not_called()
+                result = bot.reconcile_closed_external_trade("BNB/USDT", "9504747443")
 
             self.assertTrue(result["success"], result["message"])
             saved = bot.risk_manager.store.list_trades()[0]
@@ -6167,6 +6178,42 @@ class TestReconcileOrdersDashboardHandler(unittest.TestCase):
         self.assertEqual(rejected.status, 403)
         dashboard.bot.reconcile_orders_only.assert_called_once_with()
 
+    def test_closed_trade_review_endpoint_routes_the_selected_order(self):
+        dashboard = object.__new__(WebDashboard)
+        dashboard._status_cache = "stale"
+        dashboard.bot = Mock()
+        dashboard.bot.reconcile_closed_external_trade.return_value = {
+            "success": True, "message": "Verified selected Binance Demo sale.",
+        }
+
+        class Request:
+            headers = {"Host": "localhost:8080", "Origin": "http://localhost:8080"}
+            scheme = "http"
+            host = "localhost:8080"
+
+            async def json(self):
+                return {"symbol": "DOGE/USDT", "sell_order_id": "123456789"}
+
+        class InlineLoop:
+            async def run_in_executor(self, _executor, function, *args):
+                return function(*args)
+
+        with patch("dashboard.asyncio.get_event_loop", return_value=InlineLoop()):
+            response = _run_immediate_async_handler(dashboard.handle_reconcile_closed_trade(Request()))
+        self.assertEqual(response.status, 200)
+        self.assertTrue(json.loads(response.text)["success"])
+        self.assertIsNone(dashboard._status_cache)
+        dashboard.bot.reconcile_closed_external_trade.assert_called_once_with("DOGE/USDT", "123456789")
+
+        with patch("dashboard.asyncio.get_event_loop", return_value=InlineLoop()):
+            class InvalidRequest(Request):
+                async def json(self):
+                    return {"symbol": "DOGE/USDT", "sell_order_id": "not-an-order-id"}
+
+            invalid = _run_immediate_async_handler(dashboard.handle_reconcile_closed_trade(InvalidRequest()))
+        self.assertEqual(invalid.status, 400)
+        dashboard.bot.reconcile_closed_external_trade.assert_called_once_with("DOGE/USDT", "123456789")
+
 
 class TestLiveManualDesk(unittest.TestCase):
     """Live manual orders are isolated, permission-checked, risk-bounded, and idempotent."""
@@ -6185,7 +6232,8 @@ class TestLiveManualDesk(unittest.TestCase):
         self.exchange.sapiGetAccountApiRestrictions.return_value = {
             "enableReading": True, "enableSpotAndMarginTrading": True,
             "enableWithdrawals": False, "enableMargin": False,
-            "enableFutures": False, "ipRestrict": True,
+            "enableFutures": False, "enableInternalTransfer": False,
+            "permitsUniversalTransfer": False, "ipRestrict": True,
         }
         self.exchange.privateGetAccount.return_value = {"canTrade": True, "permissions": ["SPOT"]}
         self.exchange.fetch_balance.return_value = {
@@ -6241,6 +6289,8 @@ class TestLiveManualDesk(unittest.TestCase):
         state = self.desk.snapshot(force=True)
         self.assertFalse(state["ready"])
         self.assertFalse(state["checks"]["spot_permissions"])
+        self.assertEqual(state["auth_mode"], "unrestricted_hmac_blocked")
+        self.assertIn("current public IP", state["message"])
 
     def test_other_crypto_holdings_count_toward_live_total_exposure_cap(self):
         self.exchange.markets["DOGE/USDT"] = {"limits": {"amount": {"min": 1}, "cost": {"min": 5}}}
@@ -6384,6 +6434,17 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         with patch("exchange.ExchangeConnector._create_exchange"):
             self.dashboard = WebDashboard(port=8080)
             self.dashboard.config.dashboard_token = "secret123"
+
+    def test_dashboard_binds_to_loopback_locally_and_platform_interface_on_railway(self):
+        with patch.dict(os.environ, {
+            "DASHBOARD_HOST": "", "RAILWAY_ENVIRONMENT": "",
+            "RAILWAY_PUBLIC_DOMAIN": "", "RAILWAY_PROJECT_ID": "",
+        }):
+            self.assertEqual(dashboard_bind_host(), "127.0.0.1")
+        with patch.dict(os.environ, {"RAILWAY_ENVIRONMENT": "production", "DASHBOARD_HOST": ""}):
+            self.assertEqual(dashboard_bind_host(), "0.0.0.0")
+        with patch.dict(os.environ, {"DASHBOARD_HOST": "127.0.0.1", "RAILWAY_ENVIRONMENT": "production"}):
+            self.assertEqual(dashboard_bind_host(), "127.0.0.1")
 
     def test_verify_token_mechanisms(self):
         # 1. Bearer Token
@@ -7056,7 +7117,8 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         self.assertIn("'Net P&L','Fees','Accounting','Action','Reason'", history)
         self.assertIn("Verify fills &amp; fees", history)
         self.assertIn("/api/reconcile-closed-trade", history)
-        self.assertIn("closed_trade_accounting_review_available", history)
+        self.assertIn("closed_trade_accounting_review_order_ids", history)
+        self.assertIn("JSON.stringify({symbol,sell_order_id:sellOrderId})", history)
         self.assertIn("valid?'Reconciled':'Review needed'", history)
         self.assertIn("Pending review", history)
         self.assertIn("incomplete fee or partial-fill accounting", history)

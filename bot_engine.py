@@ -3777,7 +3777,7 @@ class TradingBot:
                     candidates.append((symbol, buy_id, sell_id, saved))
         return candidates
 
-    def reconcile_closed_external_trade(self) -> dict:
+    def reconcile_closed_external_trade(self, symbol: str | None = None, sell_order_id: str | None = None) -> dict:
         """Promote a previously reconciled Demo close only after re-verifying private fills."""
         if not (self.config.exchange.paper_trading and self.config.exchange.paper_environment == "demo"):
             return {"success": False, "message": "Closed-trade review is only available for the configured Binance Demo account."}
@@ -3790,8 +3790,14 @@ class TradingBot:
             # Pause entries first and keep them paused on both success and error.
             self.risk_manager.set_exit_only()
             candidates = self._pending_external_close_accounting()
+            if symbol is not None or sell_order_id is not None:
+                if (not isinstance(symbol, str) or not isinstance(sell_order_id, str)
+                        or not sell_order_id.isdigit() or len(sell_order_id) > 32):
+                    return {"success": False, "message": "Choose a valid closed trade; no records were changed."}
+                candidates = [item for item in candidates
+                              if item[0] == symbol and str(item[2]) == sell_order_id]
             if len(candidates) != 1:
-                return {"success": False, "message": "There must be exactly one auditable closed Demo trade awaiting fee review; no records were changed."}
+                return {"success": False, "message": "That closed trade is not uniquely eligible for review; no records were changed."}
             symbol, buy_order_id, sell_order_id, saved = candidates[0]
             if symbol not in {pair.strip() for pair in self.config.strategy.trading_pairs}:
                 return {"success": False, "message": "The saved market is no longer configured; no records were changed."}

@@ -91,7 +91,7 @@ class LiveManualDesk:
         key = os.getenv("LIVE_API_KEY", "").strip()
         secret = os.getenv("LIVE_API_SECRET", "").strip()
         if not key or not secret:
-            raise RuntimeError("Add LIVE_API_KEY and LIVE_API_SECRET in Railway to connect Binance Spot.")
+            raise RuntimeError("Add LIVE_API_KEY and LIVE_API_SECRET to the local environment to connect Binance Spot.")
         with self._lock:
             if self._exchange is None:
                 client = self._exchange_factory({
@@ -162,7 +162,7 @@ class LiveManualDesk:
         if not self.credentials_configured:
             return {
                 "connected": False, "ready": False, "credentials_configured": False,
-                "message": "Add the Binance API key and secret in Railway to connect the Live desk.",
+                "message": "Add the Binance API key and secret to the local environment to connect the Live desk.",
             }
         try:
             exchange = self._client()
@@ -172,13 +172,20 @@ class LiveManualDesk:
             balance = exchange.fetch_balance()
             open_orders = exchange.fetch_open_orders()
             enabled_spot = bool(restrictions.get("enableSpotAndMarginTrading"))
+            ip_restricted = restrictions.get("ipRestrict") is True
+            authenticated_safely = ip_restricted
+            transfers_disabled = not (
+                restrictions.get("enableInternalTransfer")
+                or restrictions.get("permitsUniversalTransfer")
+            )
             safe_permissions = bool(
                 restrictions.get("enableReading")
                 and enabled_spot
                 and not restrictions.get("enableWithdrawals")
                 and not restrictions.get("enableMargin")
                 and not restrictions.get("enableFutures")
-                and restrictions.get("ipRestrict") is True
+                and transfers_disabled
+                and authenticated_safely
                 and account.get("canTrade") is True
                 and "SPOT" in (account.get("permissions") or [])
             )
@@ -262,6 +269,8 @@ class LiveManualDesk:
                 "account_read": True,
                 "account_valuation_complete": not unpriced,
                 "spot_permissions": safe_permissions,
+                "api_transfers_disabled": transfers_disabled,
+                "api_authentication_restricted": authenticated_safely,
                 "prices_fresh": True,
                 "unresolved_orders": not any(
                     o.get("state") in {"PENDING", "SUBMITTED", "UNKNOWN", "PARTIALLY_FILLED"}
@@ -307,7 +316,8 @@ class LiveManualDesk:
                 "external_open_order_count": len(foreign_open_orders),
                 "unpriced_assets": sorted(set(unpriced)),
                 "withdrawals_enabled": bool(restrictions.get("enableWithdrawals")),
-                "ip_restricted": bool(restrictions.get("ipRestrict")),
+                "ip_restricted": ip_restricted,
+                "auth_mode": "trusted_ip" if ip_restricted else "unrestricted_hmac_blocked",
                 "symbols": [s for s in self.symbols if s in exchange.markets],
                 "message": (
                     "Manual Live orders are ready."
@@ -331,7 +341,11 @@ class LiveManualDesk:
         if not checks.get("account_valuation_complete"):
             return "Some account assets have no verified USDT price. Live orders are paused until account value can be checked."
         if not checks.get("spot_permissions"):
-            return "API permissions are unsafe or incomplete. Enable read and Spot trading only; disable withdrawals, margin, and futures."
+            if not checks.get("api_authentication_restricted"):
+                return "This API key has no trusted-IP restriction. Restrict it to your lab's current public IP in Binance API Management."
+            if not checks.get("api_transfers_disabled"):
+                return "API transfers are enabled. Disable internal and universal transfers in Binance API restrictions."
+            return "API permissions are unsafe or incomplete. Enable reading and Spot trading; disable withdrawals, margin borrowing, futures, and transfers."
         if not checks.get("unresolved_orders"):
             return "A Live order outcome is unresolved. Check Orders; do not retry it."
         if not checks.get("no_untracked_exchange_orders"):

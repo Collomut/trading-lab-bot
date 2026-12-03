@@ -56,22 +56,23 @@ async function refresh(){try{
       const action=row.insertCell();
       if(!valid){
         const button=document.createElement('button');button.type='button';button.className='button secondary';button.textContent='Verify fills & fees';
-        button.disabled=!d.closed_trade_accounting_review_available||reviewBusy;
-        button.title=button.disabled?'Available when exactly one closed Demo trade can be matched safely to Binance.':'Recheck saved Binance Demo fills and fees; no order will be sent.';
+        const reviewable=(d.closed_trade_accounting_review_order_ids||[]).some(item=>item.symbol===trade.symbol&&String(item.sell_order_id)===String(trade.order_id));
+        button.disabled=!reviewable||reviewBusy;
+        button.title=button.disabled?'This trade has no unique saved Binance order match yet.':'Recheck this trade’s Binance Demo fills and fees; no order will be sent.';
         button.setAttribute('aria-label',`Verify Binance Demo fills and fees for ${trade.symbol||'this trade'}`);
-        button.addEventListener('click',()=>reviewClosedTrade(button,trade.symbol||'this trade'));
+        button.addEventListener('click',()=>reviewClosedTrade(button,trade.symbol||'this trade',String(trade.order_id||'')));
         action.append(button);
       }else action.textContent='—';
       addCell(row,trade.reason||'—')
     }wrap.append(t)}
   document.getElementById('state').textContent=`Updated ${new Date().toLocaleTimeString()}`;document.getElementById('dot').className='dot ok';finishLoading()
 }catch(e){document.getElementById('state').textContent=e.message;document.getElementById('dot').className='dot bad';document.getElementById('profit-factor-note').textContent='Trade history unavailable; retrying…';const wrap=document.getElementById('history');if(wrap.querySelector('[data-skeleton]'))wrap.textContent='Could not load trade history. Retrying…';finishLoading()}}
-async function reviewClosedTrade(button,symbol){
-  if(reviewBusy||!confirm(`Recheck ${symbol} Demo fills, fees, and remaining dust?\nNo order is sent. New entries stay paused until review.`))return;
+async function reviewClosedTrade(button,symbol,sellOrderId){
+  if(reviewBusy||!sellOrderId||!confirm(`Recheck ${symbol} sell order ${sellOrderId} and its linked buy?\nBinance fills, fees, and remaining dust will be verified. No order is sent.`))return;
   reviewBusy=true;button.disabled=true;
   const status=document.getElementById('review-status');status.hidden=false;status.textContent='Checking Binance Demo fills and fees…';
   try{
-    const r=await fetch('/api/reconcile-closed-trade',{method:'POST'}),result=await r.json();
+    const r=await fetch('/api/reconcile-closed-trade',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,sell_order_id:sellOrderId})}),result=await r.json();
     status.textContent=result.message||(r.ok?'Closed-trade review complete.':'Closed-trade review needs attention.');
   }catch(e){status.textContent=`Review could not be completed: ${e.message}`}
   finally{reviewBusy=false;await refresh()}
