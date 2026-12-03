@@ -362,7 +362,7 @@ class WebDashboard:
     def _setup_routes(self):
         self.app.router.add_get('/', self.handle_index)
         self.app.router.add_get('/live', self.handle_live_workspace)
-        self.app.router.add_get('/live/{view:trade-desk|positions|orders|activity}', self.handle_live_workspace)
+        self.app.router.add_get('/live/{view:trade-desk|positions|orders|activity|account}', self.handle_live_workspace)
         self.app.router.add_get('/api/live/status', self.handle_live_status)
         self.app.router.add_get('/api/live/candles', self.handle_live_candles)
         self.app.router.add_post('/api/live/orders', self.handle_live_order_disabled)
@@ -429,7 +429,7 @@ class WebDashboard:
             logger.exception("Live workspace page could not be read")
             raise web.HTTPServiceUnavailable(text="Live workspace page could not be loaded.")
         view = request.match_info.get("view", "overview")
-        if view not in {"overview", "trade-desk", "positions", "orders", "activity"}:
+        if view not in {"overview", "trade-desk", "positions", "orders", "activity", "account"}:
             raise web.HTTPNotFound()
         page = page.replace("<body>", f'<body data-dashboard-role="operator" data-live-view="{view}">', 1)
         page = _nonce_html(page, request["csp_nonce"])
@@ -449,9 +449,19 @@ class WebDashboard:
             "live_account_connected": False,
             "live_order_submission_enabled": False,
             "live_execution_configured": False,
+            "credentials_configured": bool(
+                os.getenv("LIVE_API_KEY", "").strip()
+                and os.getenv("LIVE_API_SECRET", "").strip()
+            ),
+            "account_check_available": False,
+            "remaining_setup": [
+                "Add live Binance API credentials through the deployment secret manager.",
+                "Implement and pass an authenticated account and order reconciliation check.",
+                "Choose live risk limits and verify funded account balances before enabling orders.",
+            ],
             "market_data_source": "public Binance Spot market data",
             "symbols": symbols,
-            "message": "Live account is not connected. Order entry is disabled.",
+            "message": "Live account setup is incomplete. Order entry is disabled.",
         }, headers={"Cache-Control": "no-store"})
 
     async def handle_live_candles(self, request):

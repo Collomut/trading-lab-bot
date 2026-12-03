@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-  <title>Live workspace · Trading Lab</title>
+  <title>Live trading · Trading Lab</title>
   <link rel="stylesheet" href="/assets/app.css?v=live1">
   <script src="/assets/app.js?v=live1" defer></script>
 </head>
@@ -12,34 +12,35 @@
 <nav class="live-nav">
   <div class="live-nav-inner">
     <a class="brand" href="/live">TRADING LAB <span>LIVE</span></a>
-    <div class="live-nav-links" aria-label="Live workspace">
+    <div class="live-nav-links" aria-label="Live trading">
       <a href="/live" data-live-link="overview">Overview</a>
       <a href="/live/trade-desk" data-live-link="trade-desk">Trade desk</a>
       <a href="/live/positions" data-live-link="positions">Positions</a>
       <a href="/live/orders" data-live-link="orders">Orders</a>
       <a href="/live/activity" data-live-link="activity">Activity</a>
+      <a href="/live/account" data-live-link="account">Account</a>
     </div>
     <div class="live-nav-actions">
-      <a class="live-back-link" href="/">Bot workspace</a>
+      <a class="live-back-link" href="/">Dashboard</a>
       <a class="session-logout" href="/logout">Log out</a>
     </div>
   </div>
 </nav>
 <main class="container live-workspace">
   <header class="page-head live-page-head">
-    <div><div class="eyebrow">Separate manual workspace</div><h1 id="live-title">Live overview</h1><p class="intro">Personal live trading workspace. The bot remains separate.</p></div>
-    <div class="live-lock-status"><span class="dot bad"></span><span>Order entry locked</span></div>
+    <div><div class="eyebrow">Binance Spot</div><h1 id="live-title">Live overview</h1><p class="intro">Account status, market view, and manual trading controls.</p></div>
+    <div class="live-lock-status"><span class="dot bad"></span><span id="live-order-state">Orders locked</span></div>
   </header>
 
-  <div id="live-guardrail" class="live-guardrail"><strong>Live account not connected</strong><span>Only public market data is shown. No live orders can be sent.</span></div>
+  <div id="live-guardrail" class="live-guardrail"><strong>Setup incomplete</strong><span>Live orders stay locked until account and safety checks pass.</span></div>
 
   <section class="live-panel live-overview" data-live-panel="overview">
     <div class="live-status-grid">
-      <article class="card live-status-card"><span>Account connection</span><strong id="live-account-state">Not connected</strong><small>Live account data is unavailable.</small></article>
-      <article class="card live-status-card"><span>Order entry</span><strong>Disabled</strong><small>No live order handler is enabled.</small></article>
-      <article class="card live-status-card"><span>Bot workspace</span><strong>Separate</strong><small>Bot controls and Demo records stay in the bot area.</small></article>
+      <article class="card live-status-card"><span>Account connection</span><strong id="live-account-state">Not checked</strong><small id="live-credentials-state">Credentials are not configured.</small></article>
+      <article class="card live-status-card"><span>Order entry</span><strong id="live-execution-state">Locked</strong><small id="live-execution-detail">Account reconciliation is not available yet.</small></article>
+      <article class="card live-status-card"><span>Markets</span><strong>Spot</strong><small>Public Binance prices and candles.</small></article>
     </div>
-    <section class="card live-next-steps"><div class="eyebrow">Workspace status</div><h2>Live trading is not configured</h2><p>Connect and reconcile a dedicated live account before enabling any order controls. This page does not read account balances or use bot credentials.</p><a class="button live-primary-link" href="/live/trade-desk">Open live trade desk</a></section>
+    <section class="card live-next-steps"><div class="eyebrow">Readiness</div><h2 id="live-readiness-title">Live account setup is incomplete</h2><p id="live-readiness-copy">Complete the account and risk checks before placing any real-money order.</p><ul class="live-readiness-list" id="live-readiness-list"><li>Use a Binance Spot key with withdrawals disabled.</li><li>Store credentials in Railway Variables, never in this page.</li><li>Set your maximum spend, open positions, and daily loss limit.</li><li>Verify balances, open orders, and fills against Binance.</li></ul><a class="button live-primary-link" href="/live/account">Review account setup</a></section>
   </section>
 
   <section class="live-panel" data-live-panel="trade-desk">
@@ -52,32 +53,53 @@
       </section>
       <aside class="card live-order-card">
         <div class="eyebrow">Manual order preview</div><h2>Place a live trade</h2>
-        <p class="help">Controls are locked until a live account is separately configured and reconciled.</p>
+        <p class="help">Controls unlock only after account, order, and risk checks pass.</p>
         <label class="manual-field-label" for="live-order-market">Market</label><select id="live-order-market" disabled><option>Not connected</option></select>
         <label class="manual-field-label" for="live-order-amount">Spend amount (USDT)</label><input id="live-order-amount" type="number" placeholder="Unavailable" disabled>
         <label class="manual-stop-choice"><input type="checkbox" disabled> Use protective stop</label>
         <div class="live-locked-actions"><button class="button" type="button" disabled>Buy locked</button><button class="button secondary" type="button" disabled>Sell locked</button></div>
-        <p class="live-order-lock-note">No real orders will be submitted from this workspace yet.</p>
+        <p class="live-order-lock-note">Orders remain locked until live setup is complete.</p>
       </aside>
     </div>
   </section>
 
   <section class="live-panel" data-live-panel="positions">
-    <section class="card live-empty-state"><div class="eyebrow">Live portfolio</div><h2>No live position feed</h2><p>Positions are unavailable until a dedicated live account connection and reconciliation service are configured.</p></section>
+    <section class="card live-empty-state"><div class="eyebrow">Portfolio</div><h2>No live position feed</h2><p>Positions will appear after the Binance account connection and reconciliation checks are implemented.</p></section>
   </section>
   <section class="live-panel" data-live-panel="orders">
-    <section class="card live-empty-state"><div class="eyebrow">Live order status</div><h2>No live order feed</h2><p>This workspace cannot submit or retrieve live orders yet. Demo order history is not shown here.</p></section>
+    <section class="card live-empty-state"><div class="eyebrow">Order status</div><h2>No live order feed</h2><p>Live order submission and order-history checks are not implemented yet.</p></section>
   </section>
   <section class="live-panel" data-live-panel="activity">
-    <section class="card live-empty-state"><div class="eyebrow">Live audit trail</div><h2>No live activity recorded</h2><p>Live account activity will appear here only after a separate live ledger is implemented and tested.</p></section>
+    <section class="card live-empty-state"><div class="eyebrow">Activity</div><h2>No live activity recorded</h2><p>Orders and account events will appear here after live account reconciliation is configured.</p></section>
+  </section>
+  <section class="live-panel" data-live-panel="account">
+    <section class="card live-account-setup">
+      <div class="eyebrow">Account setup</div><h2>Prepare Binance Spot</h2>
+      <p class="help">Credentials are never entered into the dashboard. Add them only through Railway’s secret variables when you are ready.</p>
+      <div class="live-setup-grid">
+        <article><span>Credentials</span><strong id="live-account-credentials">Not configured</strong><small>Stored server-side only</small></article>
+        <article><span>Account check</span><strong>Not available</strong><small>Authenticated reconciliation must be completed before orders can unlock.</small></article>
+        <article><span>Live orders</span><strong>Disabled</strong><small>This deployment cannot submit live orders.</small></article>
+      </div>
+      <h3>Before starting</h3>
+      <ol class="live-readiness-list">
+        <li>Create a Binance Spot API key. Allow reading and Spot trading only; keep withdrawals, margin, and futures disabled.</li>
+        <li>Restrict the key to the host’s trusted IP address where a stable outbound IP is available.</li>
+        <li>Store the key and secret in the deployment secret manager. Never paste them into this dashboard, chat, or source code.</li>
+        <li>Choose the maximum amount per trade, open-position limit, stop-loss preference, and daily loss limit.</li>
+        <li>Reconcile live balances, open orders, and trade fills, then verify the protections before enabling orders.</li>
+      </ol>
+      <p class="live-order-lock-note">Account connection and live order execution still need implementation and verification. Nothing on this page can place an order.</p>
+    </section>
   </section>
   <footer>Charts use public spot prices. They are market data, not forecasts or account quotes.</footer>
 </main>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
+  const setText = (id,value) => { const node=$(id); if(node) node.textContent=value; };
   const view = document.body.dataset.liveView || 'overview';
-  const titles = {overview:'Live overview','trade-desk':'Live trade desk',positions:'Live positions',orders:'Live orders',activity:'Live activity'};
+  const titles = {overview:'Live overview','trade-desk':'Trade desk',positions:'Positions',orders:'Orders',activity:'Activity',account:'Account setup'};
   document.title = `${titles[view] || titles.overview} · Trading Lab`;
   $('live-title').textContent = titles[view] || titles.overview;
   document.querySelectorAll('[data-live-panel]').forEach(panel => { panel.hidden = panel.dataset.livePanel !== view; });
@@ -124,13 +146,20 @@
       markets=Array.isArray(data.symbols)?data.symbols:[];
       const symbolSelect=$('live-symbol'),orderSelect=$('live-order-market');
       if(markets.length){symbolSelect.replaceChildren(...markets.map(symbol=>new Option(symbol,symbol)));symbolSelect.disabled=false;orderSelect.replaceChildren(...markets.map(symbol=>new Option(symbol,symbol)));}
-      $('live-account-state').textContent=data.live_account_connected?'Connected':'Not connected';
+      setText('live-account-state',data.live_account_connected?'Connected':'Not connected');
+      setText('live-credentials-state',data.credentials_configured?'Credentials detected':'Credentials are not configured');
+      setText('live-account-credentials',data.credentials_configured?'Detected':'Not configured');
+      setText('live-execution-state',data.live_order_submission_enabled?'Ready':'Locked');
+      setText('live-order-state',data.live_order_submission_enabled?'Order entry enabled':'Orders locked');
+      setText('live-execution-detail',data.account_check_available?'Account check available':'Authenticated account and order checks are not configured.');
+      setText('live-readiness-title',data.credentials_configured?'Account check required':'Live account setup is incomplete');
+      setText('live-readiness-copy',data.credentials_configured?'Credentials are present. Complete an authenticated reconciliation before any order can be enabled.':'Complete the account and risk checks before placing any real-money order.');
       $('live-data-source').textContent=data.market_data_source||'Public market data only';
       if(view==='trade-desk'&&markets.length)loadCandles();
     } catch(error) {
-      $('live-account-state').textContent='Status check failed';
+      setText('live-account-state','Status check failed');
       $('live-guardrail').textContent=`${error.message||error.name} Live orders remain disabled.`;
-      $('live-symbol').disabled=true;
+      if($('live-symbol')) $('live-symbol').disabled=true;
     }
   }
   if(view==='trade-desk'){

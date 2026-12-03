@@ -1490,6 +1490,13 @@ body[data-live-view] .live-nav { position:sticky; top:0; z-index:20; background:
 .live-locked-actions { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
 .live-locked-actions .button { justify-content:center; background:#202d32; border-color:#34454b; color:#91a0a5; }
 .live-order-lock-note { margin:14px 0 0; color:#d6b2ae; font-size:13px; }
+.live-readiness-list { display:grid; gap:10px; padding-left:22px; color:#bdc9cc; line-height:1.55; }
+.live-account-setup { max-width:1050px; padding:24px; }
+.live-account-setup>h3 { margin-top:26px; }
+.live-setup-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:18px 0; }
+.live-setup-grid article { display:flex; flex-direction:column; gap:7px; padding:15px; border:1px solid #29383f; border-radius:10px; background:#0e171b; }
+.live-setup-grid article span,.live-setup-grid article small { color:#a7b4b9; }
+.live-setup-grid article strong { color:#e5ecee; }
 @media (max-width:900px) {
   .live-nav-inner { flex-wrap:wrap; gap:8px 14px; padding:10px 16px; }
   .live-nav-links { order:3; flex-basis:100%; overflow-x:auto; }
@@ -1505,6 +1512,7 @@ body[data-live-view] .live-nav { position:sticky; top:0; z-index:20; background:
   .live-chart-selects select { flex:1; min-width:0; }
   .live-canvas-wrap { height:260px; }
   .live-back-link { padding:6px 8px; }
+  .live-setup-grid { grid-template-columns:1fr; }
 }
 
 .manual-demo-card { margin: 14px 0 20px; }

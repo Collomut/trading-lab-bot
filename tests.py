@@ -6276,7 +6276,7 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
 
         paths = (
             "/live", "/live/trade-desk", "/live/positions", "/live/orders", "/live/activity",
-            "/api/live/status", "/api/live/orders",
+            "/live/account", "/api/live/status", "/api/live/orders",
         )
         with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
             for path in paths:
@@ -6298,9 +6298,16 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertIn('data-live-view="trade-desk"', response.text)
         self.assertIn('data-live-panel="trade-desk"', response.text)
-        self.assertIn('class="live-back-link" href="/">Bot workspace', response.text)
+        self.assertIn('class="live-back-link" href="/">Dashboard', response.text)
+        self.assertNotIn("Separate manual workspace", response.text)
+        self.assertNotIn("Bot workspace", response.text)
         self.assertNotIn('href="/positions"', response.text)
         self.assertNotIn('href="/strategy"', response.text)
+        account_request = type("Request", (dict,), {"match_info": {"view": "account"}})(csp_nonce="test-nonce")
+        account_response = _run_immediate_async_handler(self.dashboard.handle_live_workspace(account_request))
+        self.assertEqual(account_response.status, 200)
+        self.assertIn('data-live-panel="account"', account_response.text)
+        self.assertIn("withdrawals, margin, and futures disabled", account_response.text)
 
     def test_live_status_is_unconfigured_and_never_reads_private_account(self):
         class Request(dict):
@@ -6309,11 +6316,16 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         request = Request()
         self.dashboard.bot.exchange.fetch_balance_snapshot = Mock(side_effect=AssertionError("private account API used"))
         self.dashboard.bot.exchange.create_order = Mock(side_effect=AssertionError("order API used"))
-        response = _run_immediate_async_handler(self.dashboard.handle_live_status(request))
+        with patch.dict(os.environ, {"LIVE_API_KEY": "private-key-value", "LIVE_API_SECRET": "private-secret-value"}, clear=False):
+            response = _run_immediate_async_handler(self.dashboard.handle_live_status(request))
         payload = json.loads(response.text)
         self.assertFalse(payload["live_account_connected"])
         self.assertFalse(payload["live_order_submission_enabled"])
         self.assertFalse(payload["live_execution_configured"])
+        self.assertTrue(payload["credentials_configured"])
+        self.assertFalse(payload["account_check_available"])
+        self.assertNotIn("private-key-value", response.text)
+        self.assertNotIn("private-secret-value", response.text)
         self.dashboard.bot.exchange.fetch_balance_snapshot.assert_not_called()
         self.dashboard.bot.exchange.create_order.assert_not_called()
 

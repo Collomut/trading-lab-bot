@@ -30,7 +30,7 @@
   for (const link of document.querySelectorAll('[data-live-switch]')) {
     link.addEventListener('click', (event) => {
       const accepted = window.confirm(
-        'Open Live workspace?\nLive order entry is disabled. Live trading can lose money.'
+        'Open Live trading?\nReal money is at risk. Orders remain locked until setup and checks are complete.'
       );
       if (!accepted) event.preventDefault();
     });
