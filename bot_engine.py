@@ -2873,6 +2873,10 @@ class TradingBot:
                 indicators.get("manual_operator") is True
                 and indicators.get("use_stop_loss") is False
             )
+            manual_use_take_profit = not (
+                indicators.get("manual_operator") is True
+                and indicators.get("use_take_profit") is False
+            )
             try:
                 self.risk_manager.open_position(
                     symbol=symbol,
@@ -2891,6 +2895,7 @@ class TradingBot:
                     regime=str(indicators.get("regime", "") or ""),
                     simulated=self._simulated_wallet_active(),
                     stop_policy="operator_no_stop" if manual_no_stop else "exchange",
+                    use_take_profit=manual_use_take_profit,
                 )
             except Exception as exc:
                 logger.error("Failed to open local position: %s", exc)
@@ -3191,6 +3196,7 @@ class TradingBot:
     def manual_demo_buy(
         self, symbol: str, request_id: str, use_stop_loss: bool = True,
         require_bot_buy_signal: bool = False, custom_quote_amount: float | None = None,
+        use_take_profit: bool = True,
     ) -> dict:
         """Open one operator-requested Demo position through normal risk and fill handling."""
         allowed_symbols = {pair.strip() for pair in self.config.strategy.trading_pairs}
@@ -3205,6 +3211,8 @@ class TradingBot:
             return {"success": False, "message": "The trade request could not be validated. Refresh and try again."}
         if not isinstance(use_stop_loss, bool):
             return {"success": False, "message": "Choose whether this Demo position should use a stop loss."}
+        if not isinstance(use_take_profit, bool):
+            return {"success": False, "message": "Choose whether this Demo position should use a take-profit target."}
         if not isinstance(require_bot_buy_signal, bool):
             return {"success": False, "message": "Choose whether the active strategy must confirm a BUY."}
         if custom_quote_amount is not None:
@@ -3273,6 +3281,7 @@ class TradingBot:
                 "Manual Demo entry requested by operator",
                 {"manual_operator": True, "strategy": "manual_demo", "route": "manual_operator",
                  "use_stop_loss": use_stop_loss, "require_bot_buy_signal": require_bot_buy_signal,
+                 "use_take_profit": use_take_profit,
                  "manual_custom_quote_amount": str(custom_quote_amount) if custom_quote_amount is not None else None},
             )
             self._handle_buy_signal(signal, decision_key=decision_key)
@@ -3289,6 +3298,7 @@ class TradingBot:
                 "stop_loss_price": position.stop_loss_price,
                 "stop_policy": position.stop_policy,
                 "take_profit_price": position.take_profit_price,
+                "use_take_profit": position.take_profit_price is not None,
                 "stop_protected": bool(position.stop_order_id),
                 "accounting_complete": bool(position.accounting_complete),
                 "manual_operator": True,
@@ -3318,6 +3328,10 @@ class TradingBot:
                 message = f"Demo buy filled for {symbol}; fee accounting is incomplete. New orders are paused for reconciliation."
             else:
                 message = f"Demo buy filled: {symbol} near {position.entry_price:.8g}. Exchange stop confirmed; bot strategy exits do not manage this manual position."
+            if position.take_profit_price is None:
+                message += " Take-profit is off; monitor the position and close it manually."
+            else:
+                message += f" Take-profit at {position.take_profit_price:.8g} is app-monitored; it is not an exchange order."
             return {
                 "success": True,
                 **details,

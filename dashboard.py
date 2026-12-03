@@ -1913,6 +1913,7 @@ class WebDashboard:
         symbol = payload.get("symbol")
         request_id = payload.get("request_id")
         use_stop_loss = payload.get("use_stop_loss", True)
+        use_take_profit = payload.get("use_take_profit", True)
         require_bot_buy_signal = payload.get("require_bot_buy_signal", False)
         custom_quote_amount = payload.get("custom_quote_amount")
         if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 32:
@@ -1921,6 +1922,8 @@ class WebDashboard:
             return web.json_response({"success": False, "message": "Confirm the Demo order before sending it."}, status=400)
         if not isinstance(use_stop_loss, bool):
             return web.json_response({"success": False, "message": "Choose whether to use a stop loss."}, status=400)
+        if not isinstance(use_take_profit, bool):
+            return web.json_response({"success": False, "message": "Choose whether to use a take-profit target."}, status=400)
         if not isinstance(require_bot_buy_signal, bool):
             return web.json_response({"success": False, "message": "Choose whether the active strategy must confirm a BUY."}, status=400)
         if custom_quote_amount is not None:
@@ -1936,7 +1939,7 @@ class WebDashboard:
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(
             None, self.bot.manual_demo_buy, symbol.strip(), request_id, use_stop_loss,
-            require_bot_buy_signal, custom_quote_amount,
+            require_bot_buy_signal, custom_quote_amount, use_take_profit,
         )
         self._status_cache = None
         status = 200 if result.get("success") else 409

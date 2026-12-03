@@ -40,9 +40,11 @@
         <p class="help">Custom spend may exceed the bot's per-trade risk budget. It is capped at 10% of available USDT and the configured position limit.</p>
       </div>
       <label class="manual-stop-choice"><input id="desk-use-stop" type="checkbox" checked> Use protective stop loss</label>
+      <label class="manual-stop-choice"><input id="desk-use-take-profit" type="checkbox" checked> Use take-profit target (<span id="desk-take-profit-pct">configured %</span>)</label>
+      <p class="help">The Demo app monitors this target; it is not an exchange order.</p>
       <label class="manual-stop-choice"><input id="desk-require-bot-signal" type="checkbox"> Require a fresh bot BUY signal</label>
       <div id="desk-bot-signal-status" class="help" role="status" aria-live="polite">Optional check. Your manual buy still uses the account and risk safeguards.</div>
-      <div id="desk-no-stop-warning" class="notice compact warning" role="note" hidden>Stop off: loss is not capped. The take-profit still applies; monitor this position.</div>
+      <div id="desk-exit-warning" class="notice compact warning" role="note" hidden></div>
       <button id="desk-buy" class="button trade-buy" type="button" disabled>Buy with bot sizing</button>
       <button id="desk-close" class="button trade-close" type="button" hidden disabled>Close position</button>
       <a class="button secondary trade-manage" href="/positions">Manage or close a position</a>
@@ -126,6 +128,7 @@
       if(pairs.join('|')!==[...select.options].map(o=>o.value).join('|')){select.replaceChildren(...pairs.map(pair=>{const o=document.createElement('option');o.value=pair;o.textContent=pair;return o;}));if(pairs.includes(old))select.value=old;}
       $('desk-cash').textContent=d.account_available?money(d.cash_balance):'Unavailable';$('desk-positions').textContent=`${d.positions_count||0} / ${d.max_positions||0}`;
       $('desk-max-spend').textContent=d.manual_max_quote==null?'Unavailable':money(d.manual_max_quote);
+      $('desk-take-profit-pct').textContent=Number.isFinite(Number(d.take_profit_pct))?`${Number(d.take_profit_pct)}%`:'configured';
       const clean=Boolean(d.account_available&&d.exchange_reconciled&&!d.halted&&(!d.route_halts||Object.keys(d.route_halts).length===0)&&d.entry_mode==='ACTIVE');
       $('desk-dot').className='dot '+(clean?'ok':'bad');$('desk-mode').textContent=d.paper_trading&&d.paper_environment==='demo'&&!d.fallback_simulated?'Binance Demo · Practice funds':d.fallback_simulated?'Simulated fallback · orders disabled':d.paper_trading?`Practice mode · ${d.paper_environment||'paper'} · manual orders disabled`:'Live mode · manual controls disabled';
       $('desk-account-state').textContent=d.halted?'Safety pause active':d.account_available&&d.exchange_reconciled?'Checked':'Needs review';
@@ -136,7 +139,9 @@
       $('desk-buy').hidden=atPos;
       $('desk-use-stop').disabled=atPos;
       $('desk-use-stop').parentElement.hidden=atPos;
-      $('desk-no-stop-warning').hidden=atPos||$('desk-use-stop').checked;
+      $('desk-use-take-profit').disabled=atPos;
+      $('desk-use-take-profit').parentElement.hidden=atPos;
+      updateExitWarning();
       const latestSignal=(d.latest_signals||{})[select.value];
       $('desk-bot-signal-status').textContent=latestSignal?`Active strategy: ${String(latestSignal.signal||'unknown').toUpperCase()} · ${latestSignal.reason||'No reason provided'}`:'No strategy check is available for this market yet.';
       $('desk-close').hidden=!atPos;
@@ -158,7 +163,17 @@
   $('desk-timeframe').addEventListener('change',loadCandles);
   $('desk-size-mode').addEventListener('change',updateCustomSize);
   $('desk-quote-amount').addEventListener('input',updateCustomSize);
-  $('desk-use-stop').addEventListener('change',()=>{$('desk-no-stop-warning').hidden=$('desk-use-stop').checked;});
+  function updateExitWarning(){
+    const stop=$('desk-use-stop').checked,target=$('desk-use-take-profit').checked,warning=$('desk-exit-warning');
+    warning.hidden=stop&&target;
+    warning.textContent=!stop&&!target
+      ? 'Stop and target are off. The position will not auto-close; loss can reach the amount invested.'
+      : !stop
+        ? 'Stop loss is off. A take-profit does not limit losses if price falls.'
+        : 'Take-profit is off. The position stays open until the stop is reached or you close it.';
+  }
+  $('desk-use-stop').addEventListener('change',updateExitWarning);
+  $('desk-use-take-profit').addEventListener('change',updateExitWarning);
   $('desk-require-bot-signal').addEventListener('change',()=>{
     $('desk-bot-signal-status').textContent=$('desk-require-bot-signal').checked
       ? 'Order is blocked unless the active strategy has a fresh BUY signal for this market.'
@@ -167,6 +182,7 @@
   $('desk-buy').addEventListener('click',async()=>{
     const symbol=$('desk-symbol').value;if(!status?.manual_demo_available||!symbol)return;
     const useStopLoss=$('desk-use-stop').checked;
+    const useTakeProfit=$('desk-use-take-profit').checked;
     const custom=$('desk-size-mode').value==='custom', quoteAmount=custom?Number($('desk-quote-amount').value):null;
     const maximum=Number(status.manual_max_quote);
     if(custom&&(!Number.isFinite(quoteAmount)||quoteAmount<5||!Number.isFinite(maximum)||quoteAmount>maximum)){
@@ -174,12 +190,13 @@
     }
     const requireBotSignal=$('desk-require-bot-signal').checked;
     const sizeText=custom?`Spend: up to ${money(quoteAmount)} USDT`:'Size: bot risk-based';
-    const stopText=useStopLoss?'Stop loss: on':'Stop loss: off; you must monitor the position';
+    const stopText=useStopLoss?'Stop loss: on':'Stop loss: off';
+    const targetText=useTakeProfit?`Take-profit: on (+${Number(status?.take_profit_pct||0)}%, app monitored)`:'Take-profit: off';
     const signalText=requireBotSignal?'Bot BUY check: required':'Bot BUY check: off';
-    const confirmed=confirm(`Buy ${symbol} on Binance Demo?\n${sizeText}\n${stopText}\n${signalText}\nDemo funds only. Fees and price movement apply.`);
+    const confirmed=confirm(`Buy ${symbol} on Binance Demo?\n${sizeText}\n${stopText}\n${targetText}\n${signalText}\nDemo funds only. Fees and price movement apply.`);
     if(!confirmed)return;
     const btn=$('desk-buy'),out=$('desk-order-status');btn.disabled=true;out.textContent=`Checking account and submitting Demo buy for ${symbol}…`;
-    try{const payload={symbol,confirmed:true,use_stop_loss:useStopLoss,require_bot_buy_signal:requireBotSignal,request_id:crypto.randomUUID().replaceAll('-','')};if(custom)payload.custom_quote_amount=quoteAmount;const r=await fetch('/api/manual-demo-buy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();out.textContent=d.message||(r.ok?'Demo order completed.':'Order request failed.');out.className='help '+(d.success?'positive':'negative');await refreshStatus();await loadCandles();}
+    try{const payload={symbol,confirmed:true,use_stop_loss:useStopLoss,use_take_profit:useTakeProfit,require_bot_buy_signal:requireBotSignal,request_id:crypto.randomUUID().replaceAll('-','')};if(custom)payload.custom_quote_amount=quoteAmount;const r=await fetch('/api/manual-demo-buy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();out.textContent=d.message||(r.ok?'Demo order completed.':'Order request failed.');out.className='help '+(d.success?'positive':'negative');await refreshStatus();await loadCandles();}
     catch(error){out.textContent=error instanceof TypeError?'Connection lost before the order result arrived. Check Logs and Binance Demo order history before retrying.':`Order response failed (${error.name}). Check Logs and Binance Demo order history before retrying.`;out.className='help negative';}
     finally{await refreshStatus();}
   });

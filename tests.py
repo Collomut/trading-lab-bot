@@ -2717,6 +2717,43 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             saved.take_profit_price = 110.0
             self.assertEqual(bot.risk_manager.check_positions(lambda _symbol: 110.0), [("BTC/USDT", "TAKE-PROFIT triggered")])
 
+    def test_manual_demo_buy_can_disable_take_profit_and_position_survives_restart(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"]),
+            )
+            bot.exchange = SimpleNamespace(is_fallback_simulated=False)
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot._cycle_lock = threading.Lock()
+            bot._last_reconciliation_ok = False
+            bot._reconcile_exchange_state = Mock(side_effect=lambda: setattr(bot, "_last_reconciliation_ok", True) or True)
+
+            def simulate_entry(signal, decision_key):
+                self.assertTrue(signal.indicators["manual_operator"])
+                self.assertFalse(signal.indicators["use_take_profit"])
+                return bot.risk_manager.open_position(
+                    signal.symbol, 100.0, 1.0, order_id="demo-buy-no-target",
+                    route="manual_operator", use_take_profit=signal.indicators["use_take_profit"],
+                )
+
+            bot._handle_buy_signal = Mock(side_effect=simulate_entry)
+            result = bot.manual_demo_buy(
+                "BTC/USDT", "3123456789abcdef0123456789abcdef", use_take_profit=False
+            )
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertFalse(result["use_take_profit"])
+            self.assertIsNone(bot.risk_manager.open_positions["BTC/USDT"].take_profit_price)
+            self.assertIn("Take-profit is off", result["message"])
+
+            restored = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            position = restored.open_positions["BTC/USDT"]
+            self.assertIsNone(position.take_profit_price)
+            self.assertEqual(position.route, "manual_operator")
+            self.assertEqual(restored.check_positions(lambda _symbol: 120.0), [])
+
     def test_manual_demo_custom_spend_is_recorded_and_limited_by_cash_and_position_cap(self):
         with TemporaryDirectory() as persistence_dir:
             bot = object.__new__(TradingBot)
@@ -6435,6 +6472,36 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             self.dashboard = WebDashboard(port=8080)
             self.dashboard.config.dashboard_token = "secret123"
 
+    def test_manual_demo_buy_api_forwards_take_profit_choice_and_rejects_non_boolean(self):
+        async def make_request(payload):
+            async def json_body():
+                return payload
+            return SimpleNamespace(json=json_body)
+
+        valid_payload = {
+            "symbol": "BTC/USDT", "request_id": "a" * 32,
+            "confirmed": True, "use_stop_loss": True,
+            "use_take_profit": False, "require_bot_buy_signal": False,
+        }
+        request = _run_immediate_async_handler(make_request(valid_payload))
+        self.dashboard.bot.manual_demo_buy = Mock(return_value={"success": True, "message": "ok"})
+        class InlineLoop:
+            async def run_in_executor(self, _executor, function, *args):
+                return function(*args)
+        with patch.object(self.dashboard, "_is_valid_origin", return_value=True):
+            with patch("dashboard.asyncio.get_running_loop", return_value=InlineLoop()):
+                response = _run_immediate_async_handler(self.dashboard.handle_manual_demo_buy(request))
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.dashboard.bot.manual_demo_buy.call_args.args[-1], False)
+
+        invalid_payload = {**valid_payload, "use_take_profit": "false"}
+        request = _run_immediate_async_handler(make_request(invalid_payload))
+        with patch.object(self.dashboard, "_is_valid_origin", return_value=True):
+            with patch("dashboard.asyncio.get_running_loop", return_value=InlineLoop()):
+                response = _run_immediate_async_handler(self.dashboard.handle_manual_demo_buy(request))
+        self.assertEqual(response.status, 400)
+        self.dashboard.bot.manual_demo_buy.assert_called_once()
+
     def test_dashboard_binds_to_loopback_locally_and_platform_interface_on_railway(self):
         with patch.dict(os.environ, {
             "DASHBOARD_HOST": "", "RAILWAY_ENVIRONMENT": "",
@@ -7178,9 +7245,12 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         self.assertIn("handle_manual_demo_buy", dashboard)
         self.assertIn("Manual buys are available only on Binance Demo", engine)
         self.assertIn('id="desk-use-stop" type="checkbox" checked', trade_desk)
+        self.assertIn('id="desk-use-take-profit" type="checkbox" checked', trade_desk)
+        self.assertIn("use_take_profit:useTakeProfit", trade_desk)
+        self.assertIn("app-monitored; it is not an exchange order", engine)
         self.assertIn('id="desk-require-bot-signal" type="checkbox"', trade_desk)
         self.assertIn("require_bot_buy_signal:requireBotSignal", trade_desk)
-        self.assertIn("Stop off: loss is not capped", trade_desk)
+        self.assertIn("Take-profit is off. The position stays open", trade_desk)
         self.assertIn("use_stop_loss:useStopLoss", trade_desk)
         self.assertIn("operator-managed Demo position", engine)
         self.assertIn("None · manual monitoring", positions)

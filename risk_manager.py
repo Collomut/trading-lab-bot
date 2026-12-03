@@ -500,7 +500,8 @@ class RiskManager:
                         position.highest_price,
                     )
                     valid_target = (
-                        position.take_profit_price is None and position.exit_policy == "ema72_signal"
+                        position.take_profit_price is None
+                        and (position.exit_policy == "ema72_signal" or position.route == "manual_operator")
                     ) or (
                         position.take_profit_price is not None
                         and math.isfinite(float(position.take_profit_price))
@@ -1024,16 +1025,19 @@ class RiskManager:
         regime: str = "",
         simulated: bool = False,
         stop_policy: str = "exchange",
+        use_take_profit: bool = True,
     ) -> Position:
         """Record and persist a new open position."""
         if exit_policy not in {"risk_managed", "ema72_signal", "downtrend_rsi_recovery", "ema36_signal"}:
             raise ValueError("Unsupported position exit policy")
         if stop_policy not in {"exchange", "operator_no_stop"}:
             raise ValueError("Unsupported stop policy")
+        if not isinstance(use_take_profit, bool):
+            raise ValueError("Take-profit policy must be true or false")
         if stop_policy == "operator_no_stop" and route != "manual_operator":
             raise ValueError("No-stop mode is available only for operator-managed Demo positions")
         selected_stop = self.calculate_stop_loss(entry_price, atr) if stop_loss_override is None else float(stop_loss_override)
-        selected_target = (
+        selected_target = None if not use_take_profit else (
             float(take_profit_override)
             if take_profit_override is not None
             else None if exit_policy == "ema72_signal"
@@ -1072,7 +1076,7 @@ class RiskManager:
             f"Entry: ${entry_price:,.2f} | "
             f"Amount: {amount:.6f} | "
             f"SL: ${position.stop_loss_price:,.2f} | "
-            f"TP/exit: {'EMA72 signal' if position.take_profit_price is None else f'${position.take_profit_price:,.2f}'}"
+            f"TP/exit: {'EMA72 signal' if position.take_profit_price is None and exit_policy == 'ema72_signal' else 'manual/no target' if position.take_profit_price is None else f'${position.take_profit_price:,.2f}'}"
         )
         return position
 
