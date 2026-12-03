@@ -286,8 +286,12 @@ async def dashboard_auth(request, handler):
     except web.HTTPException as exc:
         response = exc
     except Exception as exc:
-        logger.error("Dashboard request failed (%s)", type(exc).__name__)
-        response = web.Response(text="Dashboard request failed.", status=500)
+        error_id = secrets.token_hex(4)
+        logger.exception("Dashboard request failed [%s]", error_id)
+        response = web.Response(
+            text=f"Dashboard request failed ({type(exc).__name__}; reference {error_id}).",
+            status=500,
+        )
     _apply_security_headers(response, request, nonce)
     return response
 
@@ -839,6 +843,16 @@ class WebDashboard:
         else:
             market_summary = f"The bot is tracking {len(positions)} open position(s). Stops are monitored by this process and are not guaranteed exchange-side protection."
 
+        manual_max_quote = None
+        if account_available and usdt_balance is not None and total_net_worth is not None:
+            try:
+                cash_cap = max(0.0, float(usdt_balance)) * 0.10
+                position_cap = max(0.0, float(total_net_worth)) * float(self.config.risk.position_size_pct) / 100.0
+                if math.isfinite(cash_cap) and math.isfinite(position_cap):
+                    manual_max_quote = math.floor(min(cash_cap, position_cap) * 100) / 100
+            except (TypeError, ValueError, OverflowError):
+                manual_max_quote = None
+
         return {
             "paper_trading": self.config.exchange.paper_trading,
             "paper_environment": "simulated" if is_fallback_sim else self.config.exchange.paper_environment,
@@ -879,6 +893,7 @@ class WebDashboard:
                 and not risk.route_halts()
                 and not unresolved_orders
             ),
+            "manual_max_quote": manual_max_quote,
             "manual_close_available": bool(
                 self.config.exchange.paper_trading
                 and not is_fallback_sim
@@ -1007,9 +1022,13 @@ class WebDashboard:
                 status = await self._get_current_status()
                 self._status_cache = status
                 self._status_cache_time = now
-            except Exception:
-                logger.exception("Dashboard status request failed")
-                return web.json_response({"error": "Status is temporarily unavailable."}, status=500)
+            except Exception as exc:
+                error_id = secrets.token_hex(4)
+                logger.exception("Dashboard status request failed [%s]", error_id)
+                return web.json_response(
+                    {"error": f"Status request failed ({type(exc).__name__}).", "error_id": error_id},
+                    status=500,
+                )
         if request.get("dashboard_role") == "viewer":
             status = self._viewer_safe_status(status)
         return web.json_response(
@@ -1456,9 +1475,13 @@ class WebDashboard:
                 "details": self._safe_log_details(item["event_type"], item["details"]),
             } for item in events[:limit * 2]]
             return web.json_response({"events": payload, "limit": limit, "market_summary": market_summary})
-        except Exception:
-            logger.exception("Dashboard activity log request failed")
-            return web.json_response({"error": "Activity log is temporarily unavailable."}, status=500)
+        except Exception as exc:
+            error_id = secrets.token_hex(4)
+            logger.exception("Dashboard activity log request failed [%s]", error_id)
+            return web.json_response(
+                {"error": f"Activity log request failed ({type(exc).__name__}).", "error_id": error_id},
+                status=500,
+            )
 
     async def handle_candles(self, request):
         """Return recent OHLCV data for the dashboard chart."""
@@ -1472,12 +1495,20 @@ class WebDashboard:
             return web.json_response({"error": "Unsupported chart timeframe."}, status=400)
         loop = asyncio.get_event_loop()
         exchange = self.bot.exchange
-        candles = await loop.run_in_executor(
-            None, exchange.fetch_ohlcv, symbol, timeframe, 100
-        )
+        try:
+            candles = await loop.run_in_executor(
+                None, exchange.fetch_ohlcv, symbol, timeframe, 100
+            )
+        except Exception as exc:
+            error_id = secrets.token_hex(4)
+            logger.exception("Chart candle fetch failed for %s (%s) [%s]", symbol, timeframe, error_id)
+            return web.json_response(
+                {"error": f"Candle fetch failed ({type(exc).__name__}).", "error_id": error_id},
+                status=502, headers={"Cache-Control": "no-store"},
+            )
         if not candles:
             return web.json_response(
-                {"error": "Market candles are temporarily unavailable."}, status=502,
+                {"error": f"No candles returned for {symbol} ({timeframe})."}, status=502,
                 headers={"Cache-Control": "no-store"},
             )
         # In paper Demo/Testnet mode, candles are deliberately fetched from
@@ -1486,16 +1517,24 @@ class WebDashboard:
         # different paper-account endpoint. Live mode uses the configured
         # Binance client for both candles and quote.
         public_feed = getattr(exchange, "market_data_exchange", None) is not None
-        if public_feed:
-            chart_price = await loop.run_in_executor(
-                None, exchange.get_public_market_data_price, symbol
+        try:
+            if public_feed:
+                chart_price = await loop.run_in_executor(
+                    None, exchange.get_public_market_data_price, symbol
+                )
+                price_source = "Binance Spot public market data"
+            else:
+                chart_price = await loop.run_in_executor(
+                    None, exchange.get_current_price, symbol
+                )
+                price_source = "Configured Binance Spot market data"
+        except Exception as exc:
+            error_id = secrets.token_hex(4)
+            logger.exception("Chart price fetch failed for %s [%s]", symbol, error_id)
+            return web.json_response(
+                {"error": f"Price fetch failed ({type(exc).__name__}; reference {error_id}).", "error_id": error_id},
+                status=502, headers={"Cache-Control": "no-store"},
             )
-            price_source = "Binance Spot public market data"
-        else:
-            chart_price = await loop.run_in_executor(
-                None, exchange.get_current_price, symbol
-            )
-            price_source = "Configured Binance Spot market data"
         return web.json_response({
             "symbol": symbol,
             "timeframe": timeframe,
@@ -1517,9 +1556,13 @@ class WebDashboard:
             await loop.run_in_executor(None, self.bot.run_once)
             status = await self._get_current_status()
             return web.json_response(status)
-        except Exception:
-            logger.exception("Manual dashboard cycle failed")
-            return web.json_response({"error": "Cycle failed; inspect service logs."}, status=500)
+        except Exception as exc:
+            error_id = secrets.token_hex(4)
+            logger.exception("Manual dashboard cycle failed [%s]", error_id)
+            return web.json_response(
+                {"error": f"Manual cycle failed ({type(exc).__name__}; reference {error_id}).", "error_id": error_id},
+                status=500,
+            )
 
     async def handle_reconcile_orders_only(self, request):
         """Check saved exchange orders without running strategy or placing orders."""
@@ -1635,11 +1678,12 @@ class WebDashboard:
         except Exception:
             payload = None
         if not isinstance(payload, dict):
-            return web.json_response({"success": False, "message": "Choose a configured market and confirm the Demo order."}, status=400)
+            return web.json_response({"success": False, "message": "Order request failed: body is not valid JSON."}, status=400)
         symbol = payload.get("symbol")
         request_id = payload.get("request_id")
         use_stop_loss = payload.get("use_stop_loss", True)
         require_bot_buy_signal = payload.get("require_bot_buy_signal", False)
+        custom_quote_amount = payload.get("custom_quote_amount")
         if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 32:
             return web.json_response({"success": False, "message": "Choose a valid configured market."}, status=400)
         if payload.get("confirmed") is not True:
@@ -1648,10 +1692,20 @@ class WebDashboard:
             return web.json_response({"success": False, "message": "Choose whether to use a stop loss."}, status=400)
         if not isinstance(require_bot_buy_signal, bool):
             return web.json_response({"success": False, "message": "Choose whether the active strategy must confirm a BUY."}, status=400)
+        if custom_quote_amount is not None:
+            if isinstance(custom_quote_amount, bool):
+                return web.json_response({"success": False, "message": "Enter a spend amount in USDT."}, status=400)
+            try:
+                custom_quote_amount = float(custom_quote_amount)
+            except (TypeError, ValueError, OverflowError):
+                return web.json_response({"success": False, "message": "Enter a valid spend amount in USDT."}, status=400)
+            if not math.isfinite(custom_quote_amount) or custom_quote_amount <= 0:
+                return web.json_response({"success": False, "message": "Enter a spend amount greater than zero."}, status=400)
         self._status_cache = None
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(
-            None, self.bot.manual_demo_buy, symbol.strip(), request_id, use_stop_loss, require_bot_buy_signal
+            None, self.bot.manual_demo_buy, symbol.strip(), request_id, use_stop_loss,
+            require_bot_buy_signal, custom_quote_amount,
         )
         self._status_cache = None
         status = 200 if result.get("success") else 409
@@ -1812,17 +1866,25 @@ class WebDashboard:
                 "by_symbol": _round(by_symbol),
                 "by_strategy": _round(by_strategy),
             })
-        except Exception:
-            logger.exception("Trade summary request failed")
-            return web.json_response({"error": "Trade summary is temporarily unavailable."}, status=500)
+        except Exception as exc:
+            error_id = secrets.token_hex(4)
+            logger.exception("Trade summary request failed [%s]", error_id)
+            return web.json_response(
+                {"error": f"Trade summary failed ({type(exc).__name__}; reference {error_id}).", "error_id": error_id},
+                status=500,
+            )
 
     async def handle_trades_export(self, request):
         """Download the reconciled closed-trade ledger as CSV."""
         try:
             csv_text = self.bot.risk_manager.trade_ledger_csv()
-        except Exception:
-            logger.exception("Trade export failed")
-            return web.json_response({"error": "Trade export is temporarily unavailable."}, status=500)
+        except Exception as exc:
+            error_id = secrets.token_hex(4)
+            logger.exception("Trade export failed [%s]", error_id)
+            return web.json_response(
+                {"error": f"Trade export failed ({type(exc).__name__}; reference {error_id}).", "error_id": error_id},
+                status=500,
+            )
         filename = f"trades-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.csv"
         return web.Response(
             text=csv_text,

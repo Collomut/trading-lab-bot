@@ -1289,13 +1289,14 @@ $('entry-control').addEventListener('click', async () => {
   const manualReview = paused && $('entry-control').dataset.manualReview === '1';
   const manualPositionRecovery = $('entry-control').dataset.manualPositionRecovery === '1';
   const manualOperatorPositions = $('entry-control').dataset.manualOperatorPositions === '1';
-  if (manualReview && !confirm(manualOperatorPositions
-    ? 'Confirm you reviewed the Binance Demo account and all open manual positions. Manual positions will remain open with their current stop-loss choices and stay under your control; the bot will not change their exit policy. This will not place an order. New bot entries resume only after account reconciliation passes; position limits and risk checks still apply.'
+  const reviewText = manualOperatorPositions
+    ? 'Review Binance Demo. Manual positions stay open with current stop settings.\nNo order is sent. New bot entries resume after checks pass.'
     : manualPositionRecovery
-    ? 'Confirm you reviewed the Binance Demo account. Your manual position will stay open with its selected stop-loss setting. This only clears the stale exit-profile halt after account reconciliation; it does not place an order. Daily and drawdown limits remain active.'
-    : 'Confirm you reviewed the configured Demo account, checked any unmatched asset balances, and verified there are no open bot-managed positions or unresolved orders. If a traded asset was missing from the saved starting balance, the current account balance will be recorded as the new baseline. This will not place an order. A consecutive-loss review resets only that streak; daily and drawdown limits remain active.')) return;
-  if (paused && !manualReview && !confirm('Reconcile the configured paper account and resume new entries? Resume will be blocked if the account or any safety check is unhealthy.')) return;
-  if (!paused && !confirm('Pause all new entries? Existing positions will still be monitored.')) return;
+    ? 'Review Binance Demo. The manual position and stop setting stay unchanged.\nNo order is sent. Daily and drawdown limits remain active.'
+    : 'Review Binance Demo: no unresolved orders or bot positions.\nNo order is sent. Starting balance may update; trade history stays.';
+  if (manualReview && !confirm(reviewText)) return;
+  if (paused && !manualReview && !confirm('Check account and resume new entries?\nNo order is sent by this confirmation.')) return;
+  if (!paused && !confirm('Pause new entries? Open positions will still be monitored.')) return;
   $('entry-control').disabled = true;
   $('control-status').textContent = paused ? 'Checking the account before resuming…' : 'Pausing new entries…';
   try {
@@ -1315,7 +1316,7 @@ $('entry-control').addEventListener('click', async () => {
 });
 
 $('review-demo-reset').addEventListener('click', async () => {
-  const confirmed = confirm('Confirm that you reset Binance Demo and checked that no Demo orders or bot positions should remain. This records the current Demo balances as starting inventory, resets only the demo drawdown baseline, preserves trade history and the loss streak, and does not place an order. The bot will stay paused; resuming is a separate action.');
+  const confirmed = confirm('Confirm Binance Demo was reset and no orders or bot positions remain.\nCurrent balances become the new baseline. History stays. Bot remains paused; no order is sent.');
   if (!confirmed) return;
   $('review-demo-reset').disabled = true;
   $('control-status').textContent = 'Checking the reset Binance Demo account; trading stays paused…';
@@ -1346,7 +1347,7 @@ $('reconcile-external-close').addEventListener('click', async () => {
   const [symbol, position] = candidates[0];
   const terminalSell = Boolean(d.terminal_demo_sell_recovery_available);
   if (terminalSell) {
-    if (!confirm(`The bot will check its saved ${symbol} sell directly with Binance Demo and compare the wallet balance. This sends no order. Any remaining amount must be below Binance's minimum trade size. The safety halt will remain until you review it. Continue?`)) return;
+    if (!confirm(`Verify the saved ${symbol} Demo sell and remaining balance?\nNo order is sent. Safety pause stays active.`)) return;
     const button = $('reconcile-external-close');
     button.disabled = true;
     $('control-action-status').hidden = false;
@@ -1370,7 +1371,7 @@ $('reconcile-external-close').addEventListener('click', async () => {
   }
   const sellOrderId = prompt(`Enter the Binance Demo SELL order number for ${symbol}. Only continue if the sell is already filled in Binance Demo. Check Order History first; this button does not place a sell.`);
   if (!sellOrderId) return;
-  if (!confirm(`Verify: Binance Demo shows buy ${position.order_id}, sell ${sellOrderId}, no open orders, and only unsellable dust remaining. This sends no order; it reconciles the saved position and marks accounting incomplete. Continue?`)) return;
+  if (!confirm(`Confirm Binance Demo shows buy ${position.order_id}, sell ${sellOrderId}, no open orders, and only below-minimum dust?\nNo order is sent; P&L stays pending review.`)) return;
   const button = $('reconcile-external-close');
   button.disabled = true;
   $('control-action-status').hidden = false;
@@ -1393,7 +1394,7 @@ $('reconcile-external-close').addEventListener('click', async () => {
 });
 
 $('review-closed-trade').addEventListener('click', async () => {
-  if (!confirm('Trading will remain unchanged. The bot will recheck the saved Binance Demo buy and sell, every private fill and fee, and the recorded leftover dust. The saved P&L changes only if all evidence agrees. Continue?')) return;
+  if (!confirm('Recheck saved Demo buy/sell fills, fees, and dust?\nNo order is sent. P&L changes only if records match.')) return;
   const button = $('review-closed-trade');
   button.disabled = true;
   $('control-status').textContent = 'Rechecking Binance Demo orders, fills, fees and remaining dust…';
@@ -1411,7 +1412,7 @@ $('review-closed-trade').addEventListener('click', async () => {
 });
 
 $('emergency-stop').addEventListener('click', async () => {
-  if (!confirm('Cancel open exchange orders and market-close every bot-tracked position? This permanently halts trading until manual review.')) return;
+  if (!confirm('Cancel open orders and market-close bot positions?\nTrading will halt until reviewed.')) return;
   $('emergency-stop').disabled = true;
   $('control-status').textContent = 'Emergency stop running…';
   try {

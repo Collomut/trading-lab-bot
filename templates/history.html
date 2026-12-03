@@ -67,7 +67,7 @@ async function refresh(){try{
   document.getElementById('state').textContent=`Updated ${new Date().toLocaleTimeString()}`;document.getElementById('dot').className='dot ok';finishLoading()
 }catch(e){document.getElementById('state').textContent=e.message;document.getElementById('dot').className='dot bad';document.getElementById('profit-factor-note').textContent='Trade history unavailable; retrying…';const wrap=document.getElementById('history');if(wrap.querySelector('[data-skeleton]'))wrap.textContent='Could not load trade history. Retrying…';finishLoading()}}
 async function reviewClosedTrade(button,symbol){
-  if(reviewBusy||!confirm(`Recheck Binance Demo's saved buy, sell, fills, commissions and remaining dust for ${symbol}. Net P&L changes only if all evidence matches. No order is sent; new entries will remain paused for review. Continue?`))return;
+  if(reviewBusy||!confirm(`Recheck ${symbol} Demo fills, fees, and remaining dust?\nNo order is sent. New entries stay paused until review.`))return;
   reviewBusy=true;button.disabled=true;
   const status=document.getElementById('review-status');status.hidden=false;status.textContent='Checking Binance Demo fills and fees…';
   try{

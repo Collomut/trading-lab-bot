@@ -65,7 +65,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from aiohttp.web import HTTPNotFound
 
-from bot_engine import TradingBot
+from bot_engine import TradingBot, manual_order_error_message
 from config import BotConfig, ExchangeConfig, RiskConfig, StrategyConfig
 from dashboard import (
     LOGIN_HTML, WebDashboard, verify_token, _friendly_account_reconciliation_issue,
@@ -2713,6 +2713,165 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertFalse(saved.should_stop_loss(1.0))
             saved.take_profit_price = 110.0
             self.assertEqual(bot.risk_manager.check_positions(lambda _symbol: 110.0), [("BTC/USDT", "TAKE-PROFIT triggered")])
+
+    def test_manual_demo_custom_spend_is_recorded_and_limited_by_cash_and_position_cap(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"], timeframe="1h"),
+            )
+            bot.exchange = SimpleNamespace(
+                is_fallback_simulated=False,
+                get_usdt_balance=Mock(return_value=5000.0),
+            )
+            bot.risk_manager = RiskManager(RiskConfig(position_size_pct=10.0), persistence_dir=persistence_dir)
+            bot._cycle_lock = threading.Lock()
+            bot._last_reconciliation_ok = False
+            bot._bot_managed_equity = Mock(return_value=Decimal("10000"))
+            bot._reconcile_exchange_state = Mock(side_effect=lambda: setattr(bot, "_last_reconciliation_ok", True) or True)
+
+            def simulate_entry(signal, decision_key):
+                self.assertEqual(Decimal(signal.indicators["manual_custom_quote_amount"]), Decimal("250"))
+                position = bot.risk_manager.open_position(
+                    signal.symbol, 100.0, 2.5, order_id="demo-custom-1", route="manual_operator"
+                )
+                position.stop_order_id = "demo-stop-custom-1"
+
+            bot._handle_buy_signal = Mock(side_effect=simulate_entry)
+            result = bot.manual_demo_buy(
+                "BTC/USDT", "2123456789abcdef0123456789abcdef", custom_quote_amount=250.0
+            )
+
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual(result["requested_quote_amount"], 250.0)
+            self.assertEqual(result["filled_quote_amount"], 250.0)
+
+    def test_manual_demo_custom_spend_above_cap_is_rejected_before_buy(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"]),
+            )
+            bot.exchange = SimpleNamespace(
+                is_fallback_simulated=False,
+                get_usdt_balance=Mock(return_value=5000.0),
+            )
+            bot.risk_manager = RiskManager(RiskConfig(position_size_pct=10.0), persistence_dir=persistence_dir)
+            bot._cycle_lock = threading.Lock()
+            bot._last_reconciliation_ok = False
+            bot._bot_managed_equity = Mock(return_value=Decimal("10000"))
+            bot._reconcile_exchange_state = Mock(side_effect=lambda: setattr(bot, "_last_reconciliation_ok", True) or True)
+            bot._handle_buy_signal = Mock()
+
+            result = bot.manual_demo_buy(
+                "BTC/USDT", "3123456789abcdef0123456789abcdef", custom_quote_amount=500.01
+            )
+
+            self.assertFalse(result["success"])
+            self.assertIn("Maximum for this order: 500.00 USDT", result["message"])
+            bot._handle_buy_signal.assert_not_called()
+
+    def test_manual_demo_custom_spend_rejects_non_finite_amount(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT"]),
+            )
+            bot.exchange = SimpleNamespace(is_fallback_simulated=False)
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot._cycle_lock = threading.Lock()
+
+            result = bot.manual_demo_buy(
+                "BTC/USDT", "4123456789abcdef0123456789abcdef", custom_quote_amount=float("nan")
+            )
+
+            self.assertFalse(result["success"])
+            self.assertIn("greater than zero", result["message"])
+
+    def test_manual_order_errors_are_specific_without_echoing_private_exchange_text(self):
+        insufficient_funds = type("InsufficientFunds", (Exception,), {})
+        message = manual_order_error_message(
+            insufficient_funds("secret account detail"), stage="Order submission"
+        )
+        self.assertIn("not enough available USDT", message)
+        self.assertNotIn("secret account detail", message)
+
+        private_detail = manual_order_error_message(
+            ValueError("API_KEY=private-value"), stage="Order pre-check"
+        )
+        self.assertIn("Order pre-check failed (ValueError)", private_detail)
+        self.assertNotIn("private-value", private_detail)
+        self.assertIn("do not retry if its status is unknown", private_detail)
+
+    def test_manual_custom_sizing_can_exceed_bot_size_but_stays_under_position_cap(self):
+        from decimal import ROUND_DOWN
+        with TemporaryDirectory() as persistence_dir:
+            cfg = BotConfig(dashboard_token="test_token")
+            cfg.strategy.name = "combined"
+            cfg.risk.max_risk_per_trade = 0.05
+            cfg.risk.position_size_pct = 10.0
+            bot = object.__new__(TradingBot)
+            bot.config = cfg
+            bot.risk_manager = RiskManager(cfg.risk, persistence_dir=persistence_dir)
+            bot.exchange = Mock()
+            bot.exchange.get_usdt_balance.return_value = 10000.0
+            bot.exchange.get_current_price.return_value = 100.0
+            bot.exchange.amount_to_precision.side_effect = lambda _symbol, amount: str(
+                Decimal(str(amount)).quantize(Decimal("0.00000001"), rounding=ROUND_DOWN)
+            )
+            bot.exchange.get_market_limits.return_value = {
+                "min_amount": 0.1, "min_cost": 5.0, "active": True,
+            }
+            bot.exchange.get_order_book.return_value = {
+                "bids": [[99.99, 100.0]], "asks": [[100.0, 100.0]],
+            }
+            bot._bot_managed_equity = Mock(return_value=Decimal("10000"))
+            bot._has_correlated_open_position = lambda _symbol: (False, "")
+            submitted = []
+
+            def submit(_symbol, _side, amount, _decision_key):
+                submitted.append(Decimal(str(amount)))
+                order = {
+                    "id": "manual-custom-risk-override", "status": "closed",
+                    "filled": str(amount), "average": "100", "fees": [],
+                }
+                client_id = "manual-custom-risk-override-client"
+                bot.risk_manager.store.create_order_intent(
+                    client_id, _symbol, "buy", amount, {"source": "manual"}
+                )
+                bot.risk_manager.store.update_order(client_id, "SUBMITTED")
+                bot.risk_manager.store.update_order(
+                    client_id, "FILLED", exchange_order_id=order["id"],
+                    filled=amount, average="100", response=order,
+                )
+                return order, client_id
+
+            bot._submit_market_order = Mock(side_effect=submit)
+            bot._confirmed_full_fill = Mock(return_value=True)
+            bot._resolve_net_base_filled = Mock(side_effect=lambda order, _symbol: (Decimal(order["filled"]), True))
+            bot._resolve_fee_quote_cost = Mock(return_value=0.0)
+            bot._simulated_wallet_active = Mock(return_value=False)
+            bot._place_and_persist_native_stop = Mock(side_effect=lambda symbol, *_args, **_kwargs: (
+                setattr(bot.risk_manager.open_positions[symbol], "stop_order_id", "manual-custom-stop") or True
+            ))
+            bot.send_notification = Mock()
+            bot._log_trade = Mock()
+
+            signal = TradeSignal(Signal.BUY, "BTC/USDT", 1.0, "Manual amount test", {
+                "manual_operator": True, "route": "manual_operator",
+                "manual_custom_quote_amount": "500", "use_stop_loss": True,
+            })
+            bot._handle_buy_signal(signal, decision_key="test-manual-custom")
+
+            self.assertEqual(submitted, [Decimal("5.00000000")])
+            self.assertIn("BTC/USDT", bot.risk_manager.open_positions)
+            custom_events = bot.risk_manager.store.list_events(event_type="manual_custom_size_used")
+            self.assertEqual(len(custom_events), 1)
+            self.assertTrue(custom_events[0]["details"]["risk_budget_overridden"])
+            self.assertFalse(bot.risk_manager._is_halted)
 
     def test_manual_demo_buy_optional_bot_signal_gate_blocks_hold_and_stale_signals(self):
         for signal, analyzed_at, expected_fragment in (
@@ -6546,7 +6705,7 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         self.assertIn('href="/trade-desk">Trade desk', overview)
         self.assertNotIn('id="manual-demo-trade"', overview)
         self.assertIn("Manual order", trade_desk)
-        self.assertIn("Fees, slippage, and outages can cause losses", trade_desk)
+        self.assertIn("Fees, slippage, gaps, and outages can cause losses", trade_desk)
         self.assertIn("/api/manual-demo-buy", trade_desk)
         self.assertIn("/api/close-position", trade_desk)
         self.assertIn("manual_close_available", trade_desk)
@@ -6561,13 +6720,13 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         self.assertIn('id="desk-use-stop" type="checkbox" checked', trade_desk)
         self.assertIn('id="desk-require-bot-signal" type="checkbox"', trade_desk)
         self.assertIn("require_bot_buy_signal:requireBotSignal", trade_desk)
-        self.assertIn("NO STOP LOSS: losses can continue to grow", trade_desk)
+        self.assertIn("Stop off: loss is not capped", trade_desk)
         self.assertIn("use_stop_loss:useStopLoss", trade_desk)
         self.assertIn("operator-managed Demo position", engine)
         self.assertIn("None · manual monitoring", positions)
-        self.assertIn("The exchange protective stop and configured target remain active", positions)
+        self.assertIn("Exchange stop remains active.", positions)
         self.assertIn("manual_position_policy_recovery_available", dashboard)
-        self.assertIn("Your manual position will stay open with its selected stop-loss setting", overview)
+        self.assertIn("The manual position and stop setting stay unchanged", overview)
 
     def test_mobile_overflow_protection_in_css(self):
         """Verify CSS contains mobile overflow prevention rules and responsive layouts."""

@@ -2173,6 +2173,15 @@ nav {
 .trade-order-card .notice { margin:14px 0; }
 .manual-stop-choice { display:flex; align-items:center; gap:9px; margin:16px 0 8px; font-weight:650; cursor:pointer; }
 .manual-stop-choice input { width:18px; height:18px; accent-color:var(--accent); }
+.manual-field-label { display:block; margin:14px 0 7px; font-weight:650; }
+.manual-size-mode { width:100%; justify-content:space-between; }
+.manual-custom-size { margin-top:10px; padding:12px; border:1px solid var(--line); border-radius:12px; }
+.manual-custom-size[hidden] { display:none; }
+.manual-custom-size input { width:100%; min-height:44px; padding:10px 12px; color:var(--ink); background:var(--soft); border:1px solid var(--line); border-radius:8px; font:inherit; }
+.manual-custom-size input:focus { outline:2px solid var(--accent); outline-offset:1px; }
+.manual-size-facts { display:flex; justify-content:space-between; gap:10px; margin-top:9px; color:var(--muted); font-size:13px; }
+.manual-size-facts strong { color:var(--ink); }
+.manual-custom-size .help { margin:8px 0 0; font-size:12px; }
 .trade-order-card .notice.warning { display:block; border-color:#b88428; }
 .trade-order-card .notice.warning[hidden] { display:none; }
 .trade-buy,.trade-manage { width:100%; justify-content:center; margin-top:8px; }

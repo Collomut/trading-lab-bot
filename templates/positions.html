@@ -63,7 +63,7 @@
         ? '' : ` (${Number(position.estimated_net_pnl_pct).toFixed(2)}%)`;
       const estimatedFeeRate = Number(position.estimated_exit_fee_rate ?? 0.001);
       const feeLabel = `${(estimatedFeeRate * 100).toFixed(2)}%`;
-      const confirmation = `Close the full ${symbol} position at market now?\n\nEstimated net result: ${estimate}${pct}\nThis includes the recorded entry fee and estimated ${feeLabel} sell fee. The actual result can differ due to price movement, slippage, and final fees.`;
+      const confirmation = `Close ${symbol} at market?\nEstimated net: ${estimate}${pct} (includes estimated ${feeLabel} sell fee).\nFinal result may differ.`;
       if (!confirm(confirmation)) return;
 
       button.disabled = true;
@@ -73,9 +73,9 @@
         let result = await submitClose(symbol, false);
         if (result.requires_confirmation) {
           const remainingProtection = position.route === 'manual_operator'
-            ? 'The exchange protective stop and configured target remain active.'
-            : 'The bot will still honor its automatic stop and strategy exits.';
-          const override = confirm(`${result.message}\n\nNo order has been sent yet. Do you explicitly want to close anyway? ${remainingProtection}`);
+            ? 'Exchange stop remains active.'
+            : 'Bot stop monitoring remains active.';
+          const override = confirm(`${result.message}\nNo order has been sent yet. Close anyway?\n${remainingProtection}`);
           if (!override) {
             closeStatus.textContent = 'No order submitted. The position remains open and its protective stop stays in place.';
             return;
@@ -85,8 +85,10 @@
         closeStatus.textContent = result.message || 'Close request completed.';
         closeStatus.className = `help ${result.success ? 'positive' : 'negative'}`;
         if (result.success) await refresh();
-      } catch (_) {
-        closeStatus.textContent = 'Close result could not be confirmed. Check the exchange order before retrying.';
+      } catch (error) {
+        closeStatus.textContent = error instanceof TypeError
+          ? 'Connection lost; sell result is unknown. Check Binance order history before retrying.'
+          : `Close request failed (${error.name}). Check Logs and Binance order history.`;
         closeStatus.className = 'help negative';
       } finally {
         button.disabled = false;
@@ -96,8 +98,8 @@
     async function refresh() {
       try {
         const response = await fetch('/api/status', { cache: 'no-store' });
-        if (!response.ok) throw Error(`Status unavailable (${response.status})`);
         const data = await response.json();
+        if (!response.ok) throw Error(data.error || `Status request failed (${response.status}).`);
         const wrap = document.getElementById('positions');
         const entries = Object.entries(data.positions || {});
         wrap.replaceChildren();

@@ -23,14 +23,26 @@
 
     <aside class="card trade-order-card">
       <div class="eyebrow">Manual order</div><h2 id="desk-action-title">Buy or close</h2>
-      <p class="help">Account, risk, sizing, and position checks always apply. Optional: require the active strategy to show a fresh BUY before your manual Demo order is sent.</p>
+      <p class="help">Demo only. Account, position, and order checks always apply.</p>
       <div class="trade-facts"><div><span>Available funds</span><strong id="desk-cash">—</strong></div><div><span>Open positions</span><strong id="desk-positions">—</strong></div><div><span>Account check</span><strong id="desk-account-state">Checking…</strong></div></div>
       <div id="desk-safety" class="notice compact" role="status" aria-live="polite">Checking account safeguards…</div>
       <a id="desk-review-link" class="button secondary trade-manage" href="/#trading-controls" hidden>Review account status</a>
+      <label class="manual-field-label" for="desk-size-mode">Order size</label>
+      <select id="desk-size-mode" class="button secondary manual-size-mode">
+        <option value="bot">Bot risk-based size</option>
+        <option value="custom">Choose Demo spend (USDT)</option>
+      </select>
+      <div id="desk-custom-size" class="manual-custom-size" hidden>
+        <label class="manual-field-label" for="desk-quote-amount">Spend amount (USDT)</label>
+        <input id="desk-quote-amount" type="number" min="5" step="0.01" inputmode="decimal" autocomplete="off" placeholder="Enter amount">
+        <div class="manual-size-facts"><span>Maximum</span><strong id="desk-max-spend">—</strong></div>
+        <p id="desk-size-estimate" class="help" aria-live="polite">Estimated coin amount appears when price data is available.</p>
+        <p class="help">Custom spend may exceed the bot's per-trade risk budget. It is capped at 10% of available USDT and the configured position limit.</p>
+      </div>
       <label class="manual-stop-choice"><input id="desk-use-stop" type="checkbox" checked> Use protective stop loss</label>
       <label class="manual-stop-choice"><input id="desk-require-bot-signal" type="checkbox"> Require a fresh bot BUY signal</label>
       <div id="desk-bot-signal-status" class="help" role="status" aria-live="polite">Optional check. Your manual buy still uses the account and risk safeguards.</div>
-      <div id="desk-no-stop-warning" class="notice compact warning" role="note" hidden>No stop loss means a falling price can keep increasing your loss. The bot will not auto-close this manual position on a stop; monitor it and close it yourself. The configured take-profit and account safety limits still apply.</div>
+      <div id="desk-no-stop-warning" class="notice compact warning" role="note" hidden>Stop off: loss is not capped. The take-profit still applies; monitor this position.</div>
       <button id="desk-buy" class="button trade-buy" type="button" disabled>Buy with bot sizing</button>
       <button id="desk-close" class="button trade-close" type="button" hidden disabled>Close position</button>
       <a class="button secondary trade-manage" href="/positions">Manage or close a position</a>
@@ -49,6 +61,22 @@
   let status = null, candles = [], chartPrice = null, refreshTimer, candleRequestId = 0, displayedChartKey = '';
   const money = n => n === null || n === undefined || n === '' ? 'Unavailable' : Number.isFinite(Number(n)) ? '$' + Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : 'Unavailable';
   const number = n => Number.isFinite(Number(n)) ? Number(n).toLocaleString(undefined,{maximumFractionDigits:8}) : '—';
+  function updateCustomSize() {
+    const custom=$('desk-size-mode').value==='custom', group=$('desk-custom-size'), input=$('desk-quote-amount');
+    group.hidden=!custom;
+    const max=Number(status?.manual_max_quote), amount=Number(input.value), valid=Number.isFinite(max)&&max>=5&&Number.isFinite(amount)&&amount>=5&&amount<=max;
+    input.max=Number.isFinite(max)?String(max):'';
+    $('desk-max-spend').textContent=Number.isFinite(max)?money(max):'Unavailable';
+    const price=Number(chartPrice);
+    $('desk-size-estimate').textContent=Number.isFinite(price)&&price>0&&valid
+      ? `About ${number(amount/price)} ${$('desk-symbol').value.split('/')[0]} · before fees`
+      : !Number.isFinite(max)?'Maximum spend unavailable until the account check passes.'
+      : amount>max?`Enter no more than ${money(max)}.`
+      : 'Enter an amount of at least $5; estimate updates with market price.';
+    const pair=$('desk-symbol').value, hasPosition=Boolean((status?.positions||{})[pair]);
+    $('desk-buy').disabled=!status?.manual_demo_available||!pair||hasPosition||(custom&&!valid);
+    $('desk-buy').textContent=custom&&valid?`Buy up to ${money(amount)}`:'Buy with bot sizing';
+  }
   function draw() {
     const rect = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
     if (!rect.width || !rect.height) return;
@@ -87,8 +115,9 @@
       $('chart-price').textContent=money(d.price);$('chart-source').textContent=d.price_source||'Market data source unavailable';
       if(candles.length>1){const first=candles[0].close,last=candles[candles.length-1].close,change=first?((last-first)/first*100):0;$('chart-change').textContent=`${change>=0?'+':''}${change.toFixed(2)}%`;$('chart-change').className='tag '+(change>=0?'positive':'negative');}
       $('chart-time').textContent='Updated '+new Date().toLocaleTimeString();
+      updateCustomSize();
     }
-    catch(_){if(!isCurrent())return;candles=[];chartPrice=null;displayedChartKey='';draw();$('chart-empty').hidden=false;$('chart-price').textContent='Unavailable';$('chart-source').textContent='Market data unavailable';$('chart-time').textContent='Waiting for market data';}
+    catch(error){if(!isCurrent())return;candles=[];chartPrice=null;displayedChartKey='';draw();$('chart-empty').hidden=false;$('chart-empty').textContent=error.message||'Market candle request failed.';$('chart-price').textContent='Unavailable';$('chart-source').textContent='Market data unavailable';$('chart-time').textContent='Chart check failed';updateCustomSize();}
   }
   async function refreshStatus() {
     try{
@@ -96,6 +125,7 @@
       const pairs=d.configured_symbols||[], select=$('desk-symbol'), old=select.value;
       if(pairs.join('|')!==[...select.options].map(o=>o.value).join('|')){select.replaceChildren(...pairs.map(pair=>{const o=document.createElement('option');o.value=pair;o.textContent=pair;return o;}));if(pairs.includes(old))select.value=old;}
       $('desk-cash').textContent=d.account_available?money(d.cash_balance):'Unavailable';$('desk-positions').textContent=`${d.positions_count||0} / ${d.max_positions||0}`;
+      $('desk-max-spend').textContent=d.manual_max_quote==null?'Unavailable':money(d.manual_max_quote);
       const clean=Boolean(d.account_available&&d.exchange_reconciled&&!d.halted&&(!d.route_halts||Object.keys(d.route_halts).length===0)&&d.entry_mode==='ACTIVE');
       $('desk-dot').className='dot '+(clean?'ok':'bad');$('desk-mode').textContent=d.paper_trading&&d.paper_environment==='demo'&&!d.fallback_simulated?'Binance Demo · Practice funds':d.fallback_simulated?'Simulated fallback · orders disabled':d.paper_trading?`Practice mode · ${d.paper_environment||'paper'} · manual orders disabled`:'Live mode · manual controls disabled';
       $('desk-account-state').textContent=d.halted?'Safety pause active':d.account_available&&d.exchange_reconciled?'Checked':'Needs review';
@@ -110,22 +140,24 @@
       const latestSignal=(d.latest_signals||{})[select.value];
       $('desk-bot-signal-status').textContent=latestSignal?`Active strategy: ${String(latestSignal.signal||'unknown').toUpperCase()} · ${latestSignal.reason||'No reason provided'}`:'No strategy check is available for this market yet.';
       $('desk-close').hidden=!atPos;
-      $('desk-buy').disabled=!d.manual_demo_available||!pairs.includes(select.value);
       $('desk-close').disabled=!d.manual_close_available;
       $('desk-close').textContent=d.manual_close_available?'Close full position at market':'Close paused · account review needed';
       $('desk-updated').textContent='Status updated '+new Date().toLocaleTimeString();
-    }catch(_){$('desk-dot').className='dot bad';$('desk-updated').textContent='Status unavailable';$('desk-buy').disabled=true;$('desk-safety').textContent='Account status could not be verified. Orders are disabled.';}
+      updateCustomSize();
+    }catch(error){$('desk-dot').className='dot bad';$('desk-updated').textContent='Status check failed';$('desk-buy').disabled=true;$('desk-safety').textContent=`Account status request failed: ${error.message||error.name}. Orders are disabled.`;}
   }
   async function refreshActivity() {
     try {
-      const r=await fetch('/api/logs?limit=60',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error('Activity unavailable');
+      const r=await fetch('/api/logs?limit=60',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error||`Activity request failed (${r.status}).`);
       const events=(d.events||[]).filter(e=>['order_status','manual_demo_buy_completed'].includes(e.type)).slice(0,4), list=$('desk-activity');list.replaceChildren();
       if(!events.length){list.textContent='No recent orders recorded.';return;}
       for(const e of events){const details=e.details||{},row=document.createElement('div');row.className='trade-activity-row';const title=document.createElement('strong');const origin=e.type==='manual_demo_buy_completed'?'Manual':details.source==='manual'?'Manual':details.source==='bot'?'Bot':'Origin not recorded';title.textContent=`${origin} · ${String(details.side||'BUY').toUpperCase()} ${details.symbol||'market'}`;const state=document.createElement('span');state.textContent=e.type==='manual_demo_buy_completed'?'Opened':details.state||'Order update';const time=document.createElement('time');const date=new Date(e.created_at);time.textContent=Number.isNaN(date.getTime())?'':date.toLocaleString();row.append(title,state,time);list.append(row);}
-    } catch (_) {$('desk-activity').textContent='Recent order activity is temporarily unavailable.';}
+    } catch (error) {$('desk-activity').textContent=`Order activity request failed: ${error.message||error.name}.`;}
   }
-  $('desk-symbol').addEventListener('change',()=>{loadCandles();refreshStatus();});
+  $('desk-symbol').addEventListener('change',()=>{updateCustomSize();loadCandles();refreshStatus();});
   $('desk-timeframe').addEventListener('change',loadCandles);
+  $('desk-size-mode').addEventListener('change',updateCustomSize);
+  $('desk-quote-amount').addEventListener('input',updateCustomSize);
   $('desk-use-stop').addEventListener('change',()=>{$('desk-no-stop-warning').hidden=$('desk-use-stop').checked;});
   $('desk-require-bot-signal').addEventListener('change',()=>{
     $('desk-bot-signal-status').textContent=$('desk-require-bot-signal').checked
@@ -135,14 +167,20 @@
   $('desk-buy').addEventListener('click',async()=>{
     const symbol=$('desk-symbol').value;if(!status?.manual_demo_available||!symbol)return;
     const useStopLoss=$('desk-use-stop').checked;
-    const stopText=useStopLoss?'A Binance Demo protective stop will be placed.':'NO STOP LOSS: losses can continue to grow without an automatic stop exit. You must monitor and close this position yourself.';
+    const custom=$('desk-size-mode').value==='custom', quoteAmount=custom?Number($('desk-quote-amount').value):null;
+    const maximum=Number(status.manual_max_quote);
+    if(custom&&(!Number.isFinite(quoteAmount)||quoteAmount<5||!Number.isFinite(maximum)||quoteAmount>maximum)){
+      $('desk-order-status').textContent='Amount must be $5 or more and within the displayed maximum.';return;
+    }
     const requireBotSignal=$('desk-require-bot-signal').checked;
-    const signalText=requireBotSignal?' The active strategy must have a fresh BUY signal or the order will be refused.':' The active strategy BUY signal is not required.';
-    const confirmed=confirm(`Buy ${symbol} on Binance Demo using the bot's normal risk-based size?${signalText} ${stopText} Account, position, and execution checks still apply. Strategy sell signals will not close this manual position; the configured take-profit remains active. Fees, slippage, and outages can cause losses. No real funds will be used.`);
+    const sizeText=custom?`Spend: up to ${money(quoteAmount)} USDT`:'Size: bot risk-based';
+    const stopText=useStopLoss?'Stop loss: on':'Stop loss: off; you must monitor the position';
+    const signalText=requireBotSignal?'Bot BUY check: required':'Bot BUY check: off';
+    const confirmed=confirm(`Buy ${symbol} on Binance Demo?\n${sizeText}\n${stopText}\n${signalText}\nDemo funds only. Fees and price movement apply.`);
     if(!confirmed)return;
     const btn=$('desk-buy'),out=$('desk-order-status');btn.disabled=true;out.textContent=`Checking account and submitting Demo buy for ${symbol}…`;
-    try{const r=await fetch('/api/manual-demo-buy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,confirmed:true,use_stop_loss:useStopLoss,require_bot_buy_signal:requireBotSignal,request_id:crypto.randomUUID().replaceAll('-','')})});const d=await r.json();out.textContent=d.message||(r.ok?'Demo order completed.':'No order was completed.');out.className='help '+(d.success?'positive':'negative');await refreshStatus();await loadCandles();}
-    catch(_){out.textContent='Order result could not be confirmed. Do not retry yet; check Positions, Logs, and Binance Demo order history.';out.className='help negative';}
+    try{const payload={symbol,confirmed:true,use_stop_loss:useStopLoss,require_bot_buy_signal:requireBotSignal,request_id:crypto.randomUUID().replaceAll('-','')};if(custom)payload.custom_quote_amount=quoteAmount;const r=await fetch('/api/manual-demo-buy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();out.textContent=d.message||(r.ok?'Demo order completed.':'Order request failed.');out.className='help '+(d.success?'positive':'negative');await refreshStatus();await loadCandles();}
+    catch(error){out.textContent=error instanceof TypeError?'Connection lost before the order result arrived. Check Logs and Binance Demo order history before retrying.':`Order response failed (${error.name}). Check Logs and Binance Demo order history before retrying.`;out.className='help negative';}
     finally{await refreshStatus();}
   });
   $('desk-close').addEventListener('click',async()=>{
@@ -150,19 +188,19 @@
     if(!symbol||!position||!status?.manual_close_available)return;
     const estimated=position.estimated_net_pnl==null?'Unavailable':money(position.estimated_net_pnl);
     const estimatePct=position.estimated_net_pnl_pct==null?'':` (${Number(position.estimated_net_pnl_pct).toFixed(2)}%)`;
-    if(!confirm(`Close the full ${symbol} position at market now?\n\nEstimated net result: ${estimated}${estimatePct}. Actual proceeds can differ due to price movement, slippage, and final fees. This sends a manual Demo sell and is recorded in Logs.`))return;
+    if(!confirm(`Close full ${symbol} position at market?\nEstimated net: ${estimated}${estimatePct}\nFinal result may differ. Demo sell will be recorded in Logs.`))return;
     const btn=$('desk-close'),out=$('desk-order-status');btn.disabled=true;out.textContent=`Checking the account and submitting a market close for ${symbol}…`;
     try{
       let r=await fetch('/api/close-position',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,allow_loss_close:false})});let d=await r.json();
       if(d.requires_confirmation){
-        const protection=position.route==='manual_operator'?'The exchange protective stop remains active.':'The bot will continue monitoring its stop and strategy exits.';
-        if(confirm(`${d.message}\n\nNo order has been sent yet. Do you explicitly want to close anyway? ${protection}`)){
+        const protection=position.route==='manual_operator'?'Protective stop stays active.':'Bot stop monitoring stays active.';
+        if(confirm(`${d.message}\nNo sell sent yet. Close anyway?\n${protection}`)){
           r=await fetch('/api/close-position',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,allow_loss_close:true})});d=await r.json();
         }else{out.textContent='No sell order was sent. The position remains open.';out.className='help';return;}
       }
       out.textContent=d.message||'Close request completed.';out.className='help '+(d.success?'positive':'negative');
       await refreshStatus();await refreshActivity();
-    }catch(_){out.textContent='Close result could not be confirmed. Check Positions, Logs, and Binance Demo order history before retrying.';out.className='help negative';}
+    }catch(error){out.textContent=error instanceof TypeError?'Connection lost before the sell result arrived. Check Logs and Binance Demo order history before retrying.':`Sell response failed (${error.name}). Check Logs and Binance Demo order history before retrying.`;out.className='help negative';}
     finally{await refreshStatus();}
   });
   new ResizeObserver(draw).observe(canvas);

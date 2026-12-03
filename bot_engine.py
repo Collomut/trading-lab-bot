@@ -40,6 +40,41 @@ from shadow_ledger import ShadowLedger
 
 logger = logging.getLogger("bot.engine")
 ESTIMATED_TAKER_FEE_RATE = 0.001
+MAX_MANUAL_BUY_CASH_FRACTION = Decimal("0.10")
+
+
+def manual_order_error_message(exc: Exception, *, stage: str) -> str:
+    """Give a useful, credential-safe cause without reflecting raw API text."""
+    if isinstance(exc, AccountAccessError):
+        return str(exc)
+    name = type(exc).__name__
+    if isinstance(exc, ValueError):
+        known_validation_errors = {
+            "Invalid top of book": "Market order book data is invalid.",
+            "Invalid order-book depth": "Market depth data is invalid.",
+            "account balance snapshot is unavailable": "The latest Binance Demo balance snapshot is missing.",
+            "USDT account balance is invalid": "Binance Demo returned an invalid USDT balance.",
+        }
+        if str(exc) in known_validation_errors:
+            return known_validation_errors[str(exc)]
+    known = {
+        "InsufficientFunds": "Binance Demo rejected the order: not enough available USDT.",
+        "InvalidOrder": "Binance Demo rejected the order: its quantity or market rules are invalid.",
+        "BadSymbol": "Binance Demo does not recognize this market.",
+        "AuthenticationError": "Binance Demo rejected account authentication.",
+        "PermissionDenied": "Binance Demo denied the required account permission.",
+        "RateLimitExceeded": "Binance Demo rate-limited the request.",
+        "RequestTimeout": "Binance Demo did not answer before the request timed out.",
+        "NetworkError": "The service could not reach Binance Demo.",
+        "ExchangeNotAvailable": "Binance Demo is temporarily unavailable.",
+    }
+    message = known.get(name)
+    if message:
+        return f"{message} Check Logs for the order event."
+    safe_code = re.search(r"\((-?\d{3,6})\)", str(exc))
+    if safe_code:
+        return f"{stage} failed with Binance error {safe_code.group(1)}. Check Logs for the order event."
+    return f"{stage} failed ({name}). Check Logs for the exact order event; do not retry if its status is unknown."
 
 
 class TradingBot:
@@ -2050,7 +2085,10 @@ class TradingBot:
                 # connectivity/authentication halt safely.
                 reason = f"Exchange reconciliation failed: {safe_detail}"
             else:
-                self._last_account_error = "Account reconciliation failed. Check exchange permissions and service logs."
+                self._last_account_error = (
+                    f"Account reconciliation failed ({safe_detail}). "
+                    "Open Logs and match the reconciliation event to its timestamp."
+                )
                 reason = f"Exchange reconciliation failed: {safe_detail}"
             current_halt = self.risk_manager._halt_reason
             halt_callback_will_alert = False
@@ -2508,12 +2546,18 @@ class TradingBot:
         """Process a BUY signal through risk checks and potentially buy."""
         symbol = signal.symbol
         indicators = signal.indicators if isinstance(signal.indicators, dict) else {}
+        is_manual_operator = indicators.get("manual_operator") is True
+
+        def block_manual(reason: str):
+            if is_manual_operator:
+                indicators["manual_block_reason"] = reason
+            return None
 
         # Get current portfolio value
         usdt_balance = self.exchange.get_usdt_balance()
         if usdt_balance <= 0:
             logger.warning(f"No USDT balance available for buying {symbol}")
-            return
+            return block_manual("No available USDT balance for this order.")
         # Use managed equity (cash + tracked positions) as the single risk basis
         # so entry sizing and the daily-loss gate agree with the equity halt.
         # Fall back to free cash when an equity snapshot is unavailable (e.g. in
@@ -2534,7 +2578,7 @@ class TradingBot:
             for pos in self.risk_manager.open_positions.values()
         ):
             logger.info("Trade blocked for %s: one downtrend-recovery Testnet position is already open", symbol)
-            return
+            return block_manual("The downtrend-recovery position limit is already full.")
 
         # Risk check: can we open a new position? The loss-budget route is
         # derived from the candidate strategy so a route-scoped consecutive-loss
@@ -2551,12 +2595,12 @@ class TradingBot:
         )
         if not can_trade:
             logger.info(f"⏸ Trade blocked for {symbol}: {reason}")
-            return
+            return block_manual(str(reason))
 
         correlated, correlation_reason = self._has_correlated_open_position(symbol)
         if correlated:
             logger.info("⏸ Trade blocked for %s: %s", symbol, correlation_reason)
-            return
+            return block_manual(str(correlation_reason))
 
         # Confidence check
         if signal.confidence < 0.5:
@@ -2564,11 +2608,11 @@ class TradingBot:
                 f"⏸ Signal too weak for {symbol}: "
                 f"{signal.confidence:.0%} confidence (need ≥50%)"
             )
-            return
+            return block_manual("Signal confidence is below the 50% entry threshold.")
 
         current_price = self.exchange.get_current_price(symbol)
         if current_price is None or current_price <= 0:
-            return
+            return block_manual(f"No current Binance Demo price is available for {symbol}.")
 
         atr = signal.indicators.get("atr", 0.0)
         profile_name = getattr(self.config.strategy, "name", "combined").strip().lower()
@@ -2616,6 +2660,15 @@ class TradingBot:
             risk_multiplier=risk_multiplier,
             entry_fee_rate=0.001 if recovery_candidate else 0.0,
         )
+        custom_quote_amount = indicators.get("manual_custom_quote_amount")
+        if is_manual_operator and custom_quote_amount is not None:
+            try:
+                custom_quote = Decimal(str(custom_quote_amount))
+                if not custom_quote.is_finite() or custom_quote <= 0:
+                    return block_manual("Enter a Demo spend amount greater than zero.")
+                amount = custom_quote / Decimal(str(current_price))
+            except (InvalidOperation, TypeError, ValueError, ZeroDivisionError):
+                return block_manual("The Demo spend amount is invalid. Re-enter it in USDT.")
 
         # Exchange rules and market quality are checked before any entry.
         try:
@@ -2629,7 +2682,9 @@ class TradingBot:
             spread_bps = (best_ask - best_bid) / ((best_ask + best_bid) / 2) * Decimal(10000)
             if spread_bps > Decimal(str(self.config.max_spread_bps)):
                 logger.info("Entry blocked for %s: spread %.2f bps exceeds configured limit", symbol, spread_bps)
-                return
+                return block_manual(
+                    f"Spread is {spread_bps:.1f} bps; the configured limit is {self.config.max_spread_bps:.1f} bps."
+                )
             # Market-buy exposure is paid at the ask, while the initial sizing
             # uses the latest trade price. Fit the final exchange-precision
             # quantity to both existing caps instead of discarding a valid
@@ -2643,13 +2698,21 @@ class TradingBot:
             risk_per_unit = abs(Decimal(str(current_price)) - Decimal(str(stop_loss_price))) + Decimal(str(current_price)) * fee_rate
             if risk_per_unit <= 0 or risk_cap <= 0 or exposure_cap <= 0:
                 logger.info("Entry blocked for %s: configured risk or exposure budget is unavailable", symbol)
-                return
-            amount_cap = min(amount, risk_cap / risk_per_unit, exposure_cap / best_ask)
+                return block_manual("Configured risk or position-size limit is invalid.")
+            if is_manual_operator and custom_quote_amount is not None:
+                manual_cash_cap = min(
+                    Decimal(str(usdt_balance)) * MAX_MANUAL_BUY_CASH_FRACTION,
+                    exposure_cap,
+                    Decimal(str(custom_quote_amount)),
+                )
+                amount_cap = min(amount, exposure_cap / best_ask, manual_cash_cap / best_ask)
+            else:
+                amount_cap = min(amount, risk_cap / risk_per_unit, exposure_cap / best_ask)
             if amount_cap < amount:
                 adjusted_amount = Decimal(str(self.exchange.amount_to_precision(symbol, amount_cap)))
                 if not adjusted_amount.is_finite() or adjusted_amount <= 0 or adjusted_amount > amount_cap:
                     logger.warning("Entry blocked for %s: exchange precision could not safely fit the risk budget", symbol)
-                    return
+                    return block_manual("Exchange quantity precision cannot fit this amount under the position limit.")
                 logger.info(
                     "Entry size for %s reduced to fit configured risk and exposure limits (%s → %s)",
                     symbol, amount, adjusted_amount,
@@ -2666,14 +2729,20 @@ class TradingBot:
                     available += level_quantity
             if available < amount:
                 logger.info("Entry blocked for %s: insufficient visible depth within slippage limit", symbol)
-                return
+                return block_manual("Order book depth is too low within the allowed slippage limit.")
             minimum = Decimal(str(limits.get("min_amount") or 0))
             max_amount = limits.get("max_amount")
             min_cost = Decimal(str(limits.get("min_cost") or 0))
             max_cost = limits.get("max_cost")
             if not limits.get("active", True) or amount <= 0 or amount < minimum or (max_amount and amount > Decimal(str(max_amount))) or needed_quote < min_cost or (max_cost and needed_quote > Decimal(str(max_cost))):
                 logger.info("Entry blocked for %s by exchange market limits", symbol)
-                return
+                if needed_quote < min_cost:
+                    return block_manual(f"Order is below Binance Demo's minimum value of {min_cost} USDT.")
+                if amount < minimum:
+                    return block_manual(f"Order quantity is below Binance Demo's minimum of {minimum} {symbol.split('/')[0]}.")
+                if max_cost and needed_quote > Decimal(str(max_cost)):
+                    return block_manual(f"Order exceeds Binance Demo's maximum value of {max_cost} USDT.")
+                return block_manual("Binance Demo has disabled this market or rejected its quantity limits.")
             rounded_risk = amount * abs(Decimal(str(current_price)) - Decimal(str(stop_loss_price)))
             # The experimental recovery route must enforce its reduced cap
             # before submission as well as after the exchange fill. Include
@@ -2681,11 +2750,16 @@ class TradingBot:
             # the entire stop-risk budget before the order is placed.
             fee_reserve = amount * Decimal(str(current_price)) * fee_rate
             if rounded_risk + fee_reserve > risk_cap or needed_quote > exposure_cap:
-                logger.warning("Rounded amount exceeds configured risk or exposure cap for %s", symbol)
-                return
+                if is_manual_operator and custom_quote_amount is not None and needed_quote <= exposure_cap:
+                    # Custom sizing bypasses only the bot's per-trade size; the
+                    # configured per-position notional cap remains mandatory.
+                    pass
+                else:
+                    logger.warning("Rounded amount exceeds configured risk or exposure cap for %s", symbol)
+                    return block_manual("The rounded order exceeds the configured risk or position-size limit.")
         except Exception as exc:
             logger.warning("Entry blocked for %s because preflight failed (%s)", symbol, type(exc).__name__)
-            return
+            return block_manual(manual_order_error_message(exc, stage="Order pre-check"))
 
         # Check minimum order
         cost = amount * Decimal(str(current_price))
@@ -2703,10 +2777,10 @@ class TradingBot:
         except Exception as exc:
             self.risk_manager.halt(f"Buy order state requires reconciliation for {symbol}")
             logger.error("Buy order state requires reconciliation for %s: %s", symbol, exc)
-            return
+            return block_manual(manual_order_error_message(exc, stage="Order submission"))
         if not order:
             self.risk_manager.store.mark_order_applied(client_order_id)
-            return
+            return block_manual("Binance Demo returned no order details; verify Orders and balances before retrying.")
         if order:
             raw_fill_status = str(order.get("status", "")).lower()
             filled_quantity = Decimal(str(order.get("filled") or 0))
@@ -2723,10 +2797,10 @@ class TradingBot:
                         "status": raw_fill_status,
                     })
                     logger.info("Entry order for %s ended without a fill; no position was opened", symbol)
-                    return
+                    return block_manual(f"Binance Demo order ended {raw_fill_status} with zero fill.")
                 self.risk_manager.halt(f"Unconfirmed or partial buy fill for {symbol}; reconcile exchange orders and balances")
                 logger.error("Buy order for %s was not confirmed fully filled; new orders halted", symbol)
-                return
+                return block_manual("Order fill is incomplete or unconfirmed. Reconcile Orders before retrying.")
             fill_price = float(order.get("average") or order.get("price") or 0)
             net_filled, base_fee_verified = self._resolve_net_base_filled(order, symbol)
             if net_filled is None and order.get("id"):
@@ -2752,7 +2826,7 @@ class TradingBot:
                     "reason": "net_base_quantity_unavailable",
                 })
                 logger.critical("Could not verify sellable base quantity after buy for %s; position requires operator reconciliation", symbol)
-                return
+                return block_manual("Order filled, but Binance Demo's sellable quantity could not be confirmed. Reconcile before retrying.")
             fee_ambiguous = not base_fee_verified
             if fee_ambiguous:
                 self.risk_manager.store.append_event("buy_fee_missing_reconciled", {
@@ -2764,7 +2838,7 @@ class TradingBot:
             fill_amount = float(net_filled)
             if fill_price <= 0 or fill_amount <= 0:
                 self.risk_manager.halt(f"Invalid buy fill details for {symbol}; reconcile exchange orders and balances")
-                return
+                return block_manual("Order filled, but Binance Demo returned an invalid fill quantity or price. Reconcile before retrying.")
 
             entry_fee_quote = self._resolve_fee_quote_cost(order, symbol, fill_price)
             if entry_fee_quote is None:
@@ -2778,7 +2852,7 @@ class TradingBot:
                 proposed_stop = max(float(swing_low), fill_price * 0.96)
                 if not math.isfinite(proposed_stop) or proposed_stop <= 0:
                     self.risk_manager.halt(f"Candidate stop became invalid after fill for {symbol}; manual reconciliation required")
-                    return
+                    return block_manual("Order filled, but the protective stop price is invalid. Reconcile the open position now.")
                 if proposed_stop >= fill_price:
                     # A fast gap can invalidate the swing reference after a
                     # market buy. Protect the acquired testnet inventory with
@@ -2793,7 +2867,7 @@ class TradingBot:
                 actual_take_profit = fill_price + target_atr_multiple * float(atr)
                 if not math.isfinite(actual_take_profit) or actual_take_profit <= fill_price:
                     self.risk_manager.halt(f"Candidate target became invalid after fill for {symbol}; manual reconciliation required")
-                    return
+                    return block_manual("Order filled, but its target price is invalid. Reconcile the open position now.")
 
             manual_no_stop = bool(
                 indicators.get("manual_operator") is True
@@ -2877,7 +2951,7 @@ class TradingBot:
                     "stop_placed": stop_placed, "stop_policy": "operator_no_stop" if manual_no_stop else "exchange",
                     "order_id": str(order.get("id", ""))
                 })
-                return
+                return block_manual("Order filled, but position or protective-stop persistence failed. Reconcile the open position now.")
 
             # If the exchange filled far from the closed-candle price that
             # generated this signal, the signal was likely stale or the market
@@ -2905,8 +2979,22 @@ class TradingBot:
                         f"Entry for {symbol} filled {divergence_bps:.1f} bps from its signal close; "
                         f"position protected, review required"
                     )
-                    return
+                    return block_manual("Order filled far from the signal price; position is protected and needs review.")
 
+            if not risk_within_cap:
+                if is_manual_operator and custom_quote_amount is not None and position is not None:
+                    notional = Decimal(str(position.entry_price)) * Decimal(str(position.amount))
+                    manual_exposure_cap = Decimal(str(entry_equity)) * Decimal(str(self.config.risk.position_size_pct)) / Decimal(100)
+                    risk_within_cap = notional <= manual_exposure_cap
+                    if risk_within_cap:
+                        self.risk_manager.store.append_event("manual_custom_size_used", {
+                            "symbol": symbol,
+                            "requested_quote_amount": str(custom_quote_amount),
+                            "filled_notional": str(notional),
+                            "estimated_stop_risk": str(actual_stop_risk),
+                            "bot_risk_budget": str(actual_risk_cap),
+                            "risk_budget_overridden": actual_stop_risk > actual_risk_cap,
+                        })
             if not risk_within_cap:
                 has_exchange_stop = bool(position and position.stop_order_id)
                 protection_status = "position protected by a confirmed exchange stop" if has_exchange_stop else "no stop loss is active, as selected"
@@ -2918,12 +3006,12 @@ class TradingBot:
                 })
                 self.risk_manager.halt(f"Post-fill stop-risk estimate exceeded its cap for {symbol}; {protection_status}; operator review required")
                 logger.critical("Post-fill stop risk for %s exceeded the configured cap; entries halted", symbol)
-                return
+                return block_manual("Order filled, but post-fill risk validation failed. Check the stop and review the position.")
 
             if fee_ambiguous:
                 protection_status = "position protected by a confirmed exchange stop" if position and position.stop_order_id else "no stop loss is active, as selected"
                 self.risk_manager.halt(f"Buy fee details were incomplete for {symbol}; {protection_status}; operator reconciliation required")
-                return
+                return block_manual("Order filled, but its fee could not be confirmed. Reconcile the fill before another order.")
 
             if strategy_stop_adjusted_after_fill:
                 self.risk_manager.store.append_event("strategy_stop_adjusted_after_fill", {
@@ -3102,7 +3190,7 @@ class TradingBot:
 
     def manual_demo_buy(
         self, symbol: str, request_id: str, use_stop_loss: bool = True,
-        require_bot_buy_signal: bool = False,
+        require_bot_buy_signal: bool = False, custom_quote_amount: float | None = None,
     ) -> dict:
         """Open one operator-requested Demo position through normal risk and fill handling."""
         allowed_symbols = {pair.strip() for pair in self.config.strategy.trading_pairs}
@@ -3119,23 +3207,46 @@ class TradingBot:
             return {"success": False, "message": "Choose whether this Demo position should use a stop loss."}
         if not isinstance(require_bot_buy_signal, bool):
             return {"success": False, "message": "Choose whether the active strategy must confirm a BUY."}
+        if custom_quote_amount is not None:
+            try:
+                custom_quote_amount = Decimal(str(custom_quote_amount))
+            except (InvalidOperation, TypeError, ValueError):
+                return {"success": False, "message": "Enter a valid spend amount in USDT."}
+            if not custom_quote_amount.is_finite() or custom_quote_amount <= 0:
+                return {"success": False, "message": "Enter a spend amount greater than zero."}
         if not self._cycle_lock.acquire(timeout=10):
-            return {"success": False, "message": "The bot is checking the account. Wait briefly and try again."}
+            return {"success": False, "message": "Order blocked: account check is busy. Wait briefly and retry."}
         try:
             risk = self.risk_manager
             if risk.entry_mode() != "ACTIVE" or risk._is_halted:
-                return {"success": False, "message": f"New Demo buys are paused by a safety control: {risk._halt_reason or 'entries are paused'}. No order was sent."}
+                return {"success": False, "message": f"Order blocked by safety control: {risk._halt_reason or 'entries are paused'}. No order was sent."}
             if risk.route_halts():
-                return {"success": False, "message": "A strategy risk pause is active after losses. Manual buys cannot bypass it."}
+                return {"success": False, "message": "Order blocked: a strategy loss pause is active."}
             position_limit = int(risk.config.max_open_positions)
             if len(risk.open_positions) >= position_limit:
-                return {"success": False, "message": f"Position limit reached ({position_limit}). Close or wait for an open position before adding another."}
+                return {"success": False, "message": f"Position limit reached ({position_limit}). No order was sent."}
             if symbol in risk.open_positions:
-                return {"success": False, "message": f"A {symbol} position is already open. Use Positions to review or close it."}
+                return {"success": False, "message": f"Order blocked: {symbol} already has an open position."}
             if not self._reconcile_exchange_state():
-                return {"success": False, "message": "The Demo account did not pass reconciliation. No order was sent; review the account warning first."}
+                detail = self._last_account_error or risk._halt_reason or "Refresh the account check."
+                return {"success": False, "message": f"Order blocked: account reconciliation failed. {detail}"}
             if not self._last_reconciliation_ok or risk.store.unresolved_orders():
-                return {"success": False, "message": "Account reconciliation or an earlier order is still unresolved. No order was sent."}
+                unresolved = risk.store.unresolved_orders()
+                detail = unresolved[0].get("symbol") if unresolved and isinstance(unresolved[0], dict) else None
+                market_detail = f" for {detail}" if detail else ""
+                return {"success": False, "message": f"Order blocked: unresolved order state{market_detail}. Reconcile it before retrying."}
+            if custom_quote_amount is not None:
+                try:
+                    available_cash = Decimal(str(self.exchange.get_usdt_balance()))
+                    managed_equity = self._bot_managed_equity()
+                    position_cap = managed_equity * Decimal(str(risk.config.position_size_pct)) / Decimal(100)
+                    max_custom_quote = min(available_cash * MAX_MANUAL_BUY_CASH_FRACTION, position_cap)
+                except Exception as exc:
+                    return {"success": False, "message": manual_order_error_message(exc, stage="Custom-size account check")}
+                if not all(value.is_finite() for value in (available_cash, managed_equity, max_custom_quote)) or max_custom_quote <= 0:
+                    return {"success": False, "message": "Order blocked: available balance or position limit could not be verified."}
+                if custom_quote_amount > max_custom_quote:
+                    return {"success": False, "message": f"Amount exceeds the Demo limit. Maximum for this order: {max_custom_quote:.2f} USDT."}
             if require_bot_buy_signal:
                 latest = self.last_signals.get(symbol)
                 timeframe_seconds = {"15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}.get(
@@ -3161,14 +3272,15 @@ class TradingBot:
                 Signal.BUY, symbol, 1.0,
                 "Manual Demo entry requested by operator",
                 {"manual_operator": True, "strategy": "manual_demo", "route": "manual_operator",
-                 "use_stop_loss": use_stop_loss, "require_bot_buy_signal": require_bot_buy_signal},
+                 "use_stop_loss": use_stop_loss, "require_bot_buy_signal": require_bot_buy_signal,
+                 "manual_custom_quote_amount": str(custom_quote_amount) if custom_quote_amount is not None else None},
             )
             self._handle_buy_signal(signal, decision_key=decision_key)
             position = risk.open_positions.get(symbol)
             if not position:
                 return {
                     "success": False,
-                    "message": risk._halt_reason or "No buy was completed. A risk, market-quality, or exchange check blocked it; see Logs for the reason.",
+                    "message": signal.indicators.get("manual_block_reason") or risk._halt_reason or "Order blocked: a risk or execution check failed. Open Logs for the failed check.",
                 }
             details = {
                 "symbol": symbol,
@@ -3181,41 +3293,31 @@ class TradingBot:
                 "accounting_complete": bool(position.accounting_complete),
                 "manual_operator": True,
                 "bot_buy_signal_required": require_bot_buy_signal,
+                "requested_quote_amount": float(custom_quote_amount) if custom_quote_amount is not None else None,
+                "filled_quote_amount": round(position.entry_price * position.amount + position.entry_fee_quote, 2),
             }
             try:
                 risk.store.append_event("manual_demo_buy_completed", details)
             except Exception:
                 logger.exception("Manual Demo buy completed but its audit event could not be saved for %s", symbol)
             if position.stop_policy == "operator_no_stop":
-                message = (
-                    f"Demo buy filled for {symbol} with no stop loss, as selected. Losses can continue to grow if the price falls. "
-                    "The configured take-profit still applies; monitor this position and close it manually when appropriate."
+                amount_text = (
+                    f" Tracked value about {details['filled_quote_amount']:.2f} USDT."
+                    if custom_quote_amount is not None else ""
                 )
+                message = f"Demo buy filled: {symbol}, {position.amount:.8g} received.{amount_text} Stop is off; no stop loss is active. Monitor it yourself."
                 if not position.accounting_complete:
-                    message += " Fee accounting is incomplete, so new orders are paused until the fill is reviewed."
+                    message += " Fees need review; new orders are paused."
                 if risk._is_halted:
-                    message += f" Safety pause active: {risk._halt_reason or 'operator review required'}. No further orders can be placed."
+                    message += f" Safety pause: {risk._halt_reason or 'operator review required'}."
             elif not position.stop_order_id:
-                message = (
-                    f"Demo buy filled for {symbol}, but its exchange stop is not confirmed. "
-                    "New orders are halted. Do not retry; review the open position and Binance Demo order history now."
-                )
+                message = f"Demo buy filled: {symbol}. Exchange stop was not confirmed; new orders are halted. Do not retry."
             elif risk._is_halted:
-                message = (
-                    f"Demo buy opened and protected for {symbol}, but a safety pause is active: "
-                    f"{risk._halt_reason}. Do not place more orders until this is reviewed."
-                )
+                message = f"Demo buy filled for {symbol}; safety pause: {risk._halt_reason}. No more orders until reviewed."
             elif not position.accounting_complete:
-                message = (
-                    f"Demo buy opened and protected for {symbol}, but fee accounting is incomplete. "
-                    "The bot has halted new entries until the fill is reconciled."
-                )
+                message = f"Demo buy filled for {symbol}; fee accounting is incomplete. New orders are paused for reconciliation."
             else:
-                message = (
-                    f"Demo buy opened for {symbol} at about {position.entry_price:.8g}. "
-                    "The exchange stop is confirmed. The bot's strategy will not sell this operator-managed position; "
-                    "its configured protective stop and target still apply."
-                )
+                message = f"Demo buy filled: {symbol} near {position.entry_price:.8g}. Exchange stop confirmed; bot strategy exits do not manage this manual position."
             return {
                 "success": True,
                 **details,
@@ -3224,7 +3326,7 @@ class TradingBot:
             }
         except Exception as exc:
             logger.exception("Manual Demo buy failed for %s", symbol)
-            return {"success": False, "message": f"Manual Demo buy was not confirmed ({type(exc).__name__}). Check Positions and exchange order history before retrying."}
+            return {"success": False, "message": manual_order_error_message(exc, stage="Manual Demo buy")}
         finally:
             self._cycle_lock.release()
 
