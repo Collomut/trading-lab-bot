@@ -186,6 +186,7 @@ class LiveManualDesk:
             totals = balance.get("total") or {}
             free = balance.get("free") or {}
             equity = Decimal(0)
+            account_crypto_exposure = Decimal(0)
             unpriced = []
             for asset, raw_amount in totals.items():
                 try:
@@ -195,7 +196,10 @@ class LiveManualDesk:
                     if asset != "USDT" and f"{asset}/USDT" not in exchange.markets:
                         unpriced.append(asset)
                         continue
-                    equity += self._asset_value(exchange, asset, amount, prices)
+                    asset_value = self._asset_value(exchange, asset, amount, prices)
+                    equity += asset_value
+                    if asset != "USDT":
+                        account_crypto_exposure += asset_value
                 except (InvalidOperation, TypeError, ValueError):
                     unpriced.append(asset)
             if not equity.is_finite() or equity <= 0:
@@ -218,7 +222,10 @@ class LiveManualDesk:
                     position_values[symbol] = {
                         "amount": float(amount), "price": float(price), "value_usdt": float(value),
                     }
-            exposure = sum((Decimal(str(p["value_usdt"])) for p in position_values.values()), Decimal(0))
+            # Exposure includes every priced non-USDT asset in the account, not
+            # just this desk's configured markets, so external holdings consume
+            # the same account-wide risk budget.
+            exposure = account_crypto_exposure
             baseline = self.store.read_live_manual_state("daily_equity")
             utc_day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
             if not isinstance(baseline, dict) or baseline.get("date") != utc_day:
@@ -253,6 +260,7 @@ class LiveManualDesk:
                     unprotected_symbols.append(symbol)
             checks = {
                 "account_read": True,
+                "account_valuation_complete": not unpriced,
                 "spot_permissions": safe_permissions,
                 "prices_fresh": True,
                 "unresolved_orders": not any(
@@ -320,6 +328,8 @@ class LiveManualDesk:
 
     @staticmethod
     def _blocked_message(checks, restrictions):
+        if not checks.get("account_valuation_complete"):
+            return "Some account assets have no verified USDT price. Live orders are paused until account value can be checked."
         if not checks.get("spot_permissions"):
             return "API permissions are unsafe or incomplete. Enable read and Spot trading only; disable withdrawals, margin, and futures."
         if not checks.get("unresolved_orders"):

@@ -6242,6 +6242,27 @@ class TestLiveManualDesk(unittest.TestCase):
         self.assertFalse(state["ready"])
         self.assertFalse(state["checks"]["spot_permissions"])
 
+    def test_other_crypto_holdings_count_toward_live_total_exposure_cap(self):
+        self.exchange.markets["DOGE/USDT"] = {"limits": {"amount": {"min": 1}, "cost": {"min": 5}}}
+        self.exchange.fetch_balance.return_value = {
+            "total": {"USDT": 10000, "DOGE": 0.5, "BTC": 0, "ETH": 0},
+            "free": {"USDT": 10000, "DOGE": 0.5, "BTC": 0, "ETH": 0},
+        }
+        state = self.desk.snapshot(force=True)
+        self.assertTrue(state["ready"])
+        self.assertEqual(state["total_exposure_usdt"], 1500)
+        self.assertEqual(state["max_order_usdt"], 225)
+
+    def test_unpriced_positive_asset_blocks_live_orders(self):
+        self.exchange.fetch_balance.return_value = {
+            "total": {"USDT": 10000, "UNKNOWN": 1, "BTC": 0, "ETH": 0},
+            "free": {"USDT": 10000, "UNKNOWN": 1, "BTC": 0, "ETH": 0},
+        }
+        state = self.desk.snapshot(force=True)
+        self.assertFalse(state["ready"])
+        self.assertFalse(state["checks"]["account_valuation_complete"])
+        self.assertIn("UNKNOWN", state["unpriced_assets"])
+
     def test_confirmed_protective_stop_can_be_canceled_before_operator_sell(self):
         parent_id = "lm" + "9" * 32
         stop_id = parent_id + "s"
