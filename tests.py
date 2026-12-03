@@ -6004,6 +6004,83 @@ class TestCandlesDashboardHandler(unittest.TestCase):
         dashboard.bot.exchange.get_current_price.assert_called_once_with("BTC/USDT")
         dashboard.bot.exchange.get_public_market_data_price.assert_not_called()
 
+    def test_live_workspace_chart_uses_only_public_market_data_client(self):
+        dashboard = self._make_dashboard(public_feed=True)
+        public_exchange = Mock()
+        now_ms = int(time.time() * 1000)
+        hour_ms = 3_600_000
+        candle_time = now_ms - (now_ms % hour_ms)
+        public_exchange.fetch_ohlcv.return_value = [
+            [candle_time, 100.0, 105.0, 98.0, 103.0, 12.5]
+        ]
+        public_exchange.fetch_ticker.return_value = {
+            "last": 104.0, "timestamp": now_ms,
+        }
+        dashboard.bot.exchange.market_data_exchange = public_exchange
+
+        class Request:
+            query = {"symbol": "BTC/USDT", "timeframe": "1h"}
+
+        response = self._run_live(dashboard, Request())
+
+        payload = json.loads(response.text)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(payload["price"], 104.0)
+        self.assertEqual(payload["price_source"], "Unauthenticated Binance Spot market data")
+        self.assertEqual(payload["candles"][0]["time"], candle_time)
+        public_exchange.fetch_ohlcv.assert_called_once_with("BTC/USDT", "1h", None, 100)
+        public_exchange.fetch_ticker.assert_called_once_with("BTC/USDT")
+        dashboard.bot.exchange.fetch_balance_snapshot.assert_not_called()
+        dashboard.bot.exchange.create_order.assert_not_called()
+
+    def _run_live(self, dashboard, request):
+        class InlineLoop:
+            async def run_in_executor(self, _executor, function, *args):
+                return function(*args)
+
+        coroutine = dashboard.handle_live_candles(request)
+        with patch("dashboard.asyncio.get_event_loop", return_value=InlineLoop()):
+            try:
+                coroutine.send(None)
+            except StopIteration as completed:
+                return completed.value
+        self.fail("The live candle handler unexpectedly yielded")
+
+    def test_live_chart_fails_closed_without_public_market_data_client(self):
+        dashboard = self._make_dashboard(public_feed=False)
+
+        class Request:
+            query = {"symbol": "BTC/USDT", "timeframe": "1h"}
+
+        response = self._run_live(dashboard, Request())
+
+        self.assertEqual(response.status, 503)
+        self.assertIn("No private account request was made", response.text)
+        dashboard.bot.exchange.fetch_balance_snapshot.assert_not_called()
+        dashboard.bot.exchange.create_order.assert_not_called()
+
+    def test_live_chart_rejects_malformed_or_gapped_public_candles(self):
+        dashboard = self._make_dashboard(public_feed=True)
+        public_exchange = Mock()
+        now_ms = int(time.time() * 1000)
+        hour_ms = 3_600_000
+        candle_time = now_ms - (now_ms % hour_ms)
+        public_exchange.fetch_ohlcv.return_value = [
+            [candle_time, 100.0, 99.0, 98.0, 103.0, 12.5],
+        ]
+        public_exchange.fetch_ticker.return_value = {"last": 104.0, "timestamp": now_ms}
+        dashboard.bot.exchange.market_data_exchange = public_exchange
+
+        class Request:
+            query = {"symbol": "BTC/USDT", "timeframe": "1h"}
+
+        response = self._run_live(dashboard, Request())
+
+        self.assertEqual(response.status, 502)
+        self.assertIn("Public market data failed validation", response.text)
+        dashboard.bot.exchange.fetch_balance_snapshot.assert_not_called()
+        dashboard.bot.exchange.create_order.assert_not_called()
+
 
 class TestReconcileOrdersDashboardHandler(unittest.TestCase):
     def test_saved_demo_sell_recovery_endpoint_is_same_origin_and_sends_no_order(self):
@@ -6189,6 +6266,86 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             response = _run_immediate_async_handler(dashboard_auth(public, endpoint))
             self.assertEqual(response.status, 200)
             self.assertEqual(response.text, "viewer")
+
+    def test_viewer_cannot_reach_any_live_workspace_page_or_api(self):
+        from dashboard import dashboard_auth
+
+        session_id = _issue_dashboard_session("viewer")
+        async def endpoint(request):
+            return web.Response(text="must not be reached")
+
+        paths = (
+            "/live", "/live/trade-desk", "/live/positions", "/live/orders", "/live/activity",
+            "/api/live/status", "/api/live/orders",
+        )
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
+            for path in paths:
+                method = "POST" if path == "/api/live/orders" else "GET"
+                request = make_mocked_request(
+                    method, path, headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={session_id}"}
+                )
+                response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
+                self.assertEqual(response.status, 403, path)
+                self.assertNotIn("must not be reached", response.text)
+
+    def test_live_workspace_page_is_operator_only_and_has_no_bot_navigation(self):
+        class Request(dict):
+            match_info = {"view": "trade-desk"}
+
+        response = _run_immediate_async_handler(
+            self.dashboard.handle_live_workspace(Request(csp_nonce="test-nonce"))
+        )
+        self.assertEqual(response.status, 200)
+        self.assertIn('data-live-view="trade-desk"', response.text)
+        self.assertIn('data-live-panel="trade-desk"', response.text)
+        self.assertIn('class="live-back-link" href="/">Bot workspace', response.text)
+        self.assertNotIn('href="/positions"', response.text)
+        self.assertNotIn('href="/strategy"', response.text)
+
+    def test_live_status_is_unconfigured_and_never_reads_private_account(self):
+        class Request(dict):
+            pass
+
+        request = Request()
+        self.dashboard.bot.exchange.fetch_balance_snapshot = Mock(side_effect=AssertionError("private account API used"))
+        self.dashboard.bot.exchange.create_order = Mock(side_effect=AssertionError("order API used"))
+        response = _run_immediate_async_handler(self.dashboard.handle_live_status(request))
+        payload = json.loads(response.text)
+        self.assertFalse(payload["live_account_connected"])
+        self.assertFalse(payload["live_order_submission_enabled"])
+        self.assertFalse(payload["live_execution_configured"])
+        self.dashboard.bot.exchange.fetch_balance_snapshot.assert_not_called()
+        self.dashboard.bot.exchange.create_order.assert_not_called()
+
+    def test_forged_live_order_request_is_rejected_without_exchange_call(self):
+        request = make_mocked_request(
+            "POST", "/api/live/orders",
+            headers={"Host": "localhost:8080", "Origin": "http://localhost:8080"},
+        )
+        self.dashboard.bot.exchange.create_order = Mock(side_effect=AssertionError("order API used"))
+        response = _run_immediate_async_handler(self.dashboard.handle_live_order_disabled(request))
+        payload = json.loads(response.text)
+        self.assertEqual(response.status, 423)
+        self.assertFalse(payload["success"])
+        self.assertIn("No order was sent", payload["message"])
+        self.dashboard.bot.exchange.create_order.assert_not_called()
+
+    def test_operator_pages_have_live_switch_but_viewer_pages_do_not(self):
+        from dashboard import dashboard_auth
+
+        operator_session = _issue_dashboard_session("operator")
+        viewer_session = _issue_dashboard_session("viewer")
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
+            owner_request = make_mocked_request(
+                "GET", "/", headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={operator_session}"}
+            )
+            owner = _run_immediate_async_handler(dashboard_auth(owner_request, self.dashboard.handle_index))
+            viewer_request = make_mocked_request(
+                "GET", "/", headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={viewer_session}"}
+            )
+            viewer = _run_immediate_async_handler(dashboard_auth(viewer_request, self.dashboard.handle_index))
+        self.assertIn('href="/live" data-live-switch', owner.text)
+        self.assertNotIn('href="/live"', viewer.text)
 
     def test_viewer_glossary_uses_role_aware_navigation(self):
         from dashboard import dashboard_auth

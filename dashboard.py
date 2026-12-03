@@ -361,6 +361,11 @@ class WebDashboard:
 
     def _setup_routes(self):
         self.app.router.add_get('/', self.handle_index)
+        self.app.router.add_get('/live', self.handle_live_workspace)
+        self.app.router.add_get('/live/{view:trade-desk|positions|orders|activity}', self.handle_live_workspace)
+        self.app.router.add_get('/api/live/status', self.handle_live_status)
+        self.app.router.add_get('/api/live/candles', self.handle_live_candles)
+        self.app.router.add_post('/api/live/orders', self.handle_live_order_disabled)
         self.app.router.add_get('/positions', self.handle_positions)
         self.app.router.add_get('/history', self.handle_history)
         self.app.router.add_get('/logs', self.handle_logs)
@@ -415,6 +420,132 @@ class WebDashboard:
     async def handle_trade_desk(self, request):
         return await self._serve_page("trade_desk.html", request)
 
+    async def handle_live_workspace(self, request):
+        """Serve a distinct live-manual workspace; no live executor is attached."""
+        html_path = Path(__file__).parent / "templates" / "live_workspace.html"
+        try:
+            page = html_path.read_text(encoding="utf-8")
+        except OSError:
+            logger.exception("Live workspace page could not be read")
+            raise web.HTTPServiceUnavailable(text="Live workspace page could not be loaded.")
+        view = request.match_info.get("view", "overview")
+        if view not in {"overview", "trade-desk", "positions", "orders", "activity"}:
+            raise web.HTTPNotFound()
+        page = page.replace("<body>", f'<body data-dashboard-role="operator" data-live-view="{view}">', 1)
+        page = _nonce_html(page, request["csp_nonce"])
+        response = web.Response(text=page, content_type="text/html")
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        return response
+
+    async def handle_live_status(self, request):
+        """Return public workspace readiness only; never query private/live account APIs."""
+        symbols = [
+            pair.strip() for pair in getattr(self.config.strategy, "trading_pairs", [])
+            if isinstance(pair, str) and pair.strip()
+        ]
+        return web.json_response({
+            "live_account_connected": False,
+            "live_order_submission_enabled": False,
+            "live_execution_configured": False,
+            "market_data_source": "public Binance Spot market data",
+            "symbols": symbols,
+            "message": "Live account is not connected. Order entry is disabled.",
+        }, headers={"Cache-Control": "no-store"})
+
+    async def handle_live_candles(self, request):
+        """Serve only unauthenticated public candles to the live workspace."""
+        symbol = request.query.get("symbol", "").strip()
+        timeframe = request.query.get("timeframe", "1h")
+        allowed_symbols = {
+            pair.strip() for pair in getattr(self.config.strategy, "trading_pairs", [])
+            if isinstance(pair, str)
+        }
+        if symbol not in allowed_symbols:
+            return web.json_response({"error": "Choose a configured market."}, status=400)
+        if timeframe not in {"15m", "1h", "4h", "1d"}:
+            return web.json_response({"error": "Unsupported chart timeframe."}, status=400)
+        timeframe_ms = {"15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}[timeframe]
+        public_exchange = getattr(self.bot.exchange, "market_data_exchange", None)
+        if public_exchange is None:
+            return web.json_response(
+                {"error": "Unauthenticated public market data is not configured. No private account request was made."},
+                status=503, headers={"Cache-Control": "no-store"},
+            )
+        loop = asyncio.get_event_loop()
+        try:
+            candles = await loop.run_in_executor(
+                None, public_exchange.fetch_ohlcv, symbol, timeframe, None, 100
+            )
+            ticker = await loop.run_in_executor(None, public_exchange.fetch_ticker, symbol)
+        except Exception as exc:
+            error_id = secrets.token_hex(4)
+            logger.exception("Live workspace public market request failed for %s [%s]", symbol, error_id)
+            return web.json_response(
+                {"error": f"Public market data request failed ({type(exc).__name__}; reference {error_id}).", "error_id": error_id},
+                status=502, headers={"Cache-Control": "no-store"},
+            )
+        try:
+            price = float((ticker or {}).get("last"))
+            timestamp = (ticker or {}).get("timestamp")
+            if timestamp is None and (ticker or {}).get("datetime"):
+                timestamp = public_exchange.parse8601(ticker["datetime"])
+            age_ms = int(time.time() * 1000) - int(timestamp) if timestamp is not None else None
+            if not math.isfinite(price) or price <= 0 or age_ms is None or age_ms < -5000 or age_ms > 120_000:
+                raise ValueError("public ticker is missing, invalid, or stale")
+            rows = []
+            for candle in candles or []:
+                if not isinstance(candle, (list, tuple)) or len(candle) < 6:
+                    raise ValueError("public candle has an invalid shape")
+                values = [float(value) for value in candle[:6]]
+                if (
+                    not all(math.isfinite(value) for value in values)
+                    or values[0] <= 0
+                    or values[0] != int(values[0])
+                    or int(values[0]) % timeframe_ms != 0
+                    or min(values[1:5]) <= 0
+                    or values[5] < 0
+                    or values[2] < max(values[1], values[4])
+                    or values[3] > min(values[1], values[4])
+                    or values[2] < values[3]
+                ):
+                    raise ValueError("public candle is invalid")
+                if rows and int(values[0]) - rows[-1]["time"] != timeframe_ms:
+                    raise ValueError("public candle sequence has a gap or duplicate")
+                rows.append({
+                    "time": int(values[0]), "open": values[1], "high": values[2],
+                    "low": values[3], "close": values[4], "volume": values[5],
+                })
+            if not rows:
+                raise ValueError("public candle response is empty")
+            if rows[-1]["time"] > int(time.time() * 1000) + 2_000:
+                raise ValueError("latest public candle is from the future")
+        except (TypeError, ValueError, OverflowError) as exc:
+            return web.json_response(
+                {"error": f"Public market data failed validation ({str(exc)})."},
+                status=502, headers={"Cache-Control": "no-store"},
+            )
+        return web.json_response({
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "price": price,
+            "price_source": "Unauthenticated Binance Spot market data",
+            "candles": rows,
+        }, headers={"Cache-Control": "no-store"})
+
+    async def handle_live_order_disabled(self, request):
+        """Fail closed for any attempted live-order submission; this endpoint never trades."""
+        if not self._is_valid_origin(request):
+            return web.json_response(
+                {"success": False, "message": "Same-origin request required. No order was sent."}, status=403
+            )
+        return web.json_response({
+            "success": False,
+            "live_order_submission_enabled": False,
+            "message": "Live order submission is disabled. No order was sent.",
+        }, status=423, headers={"Cache-Control": "no-store"})
+
     async def _serve_page(self, filename, request):
         html_path = Path(__file__).parent / "templates" / filename
         try:
@@ -428,6 +559,13 @@ class WebDashboard:
         role = request.get("dashboard_role", "operator")
         page = page.replace("<body>", f'<body data-dashboard-role="{role}">', 1)
         page = page.replace("</div></nav>", '<a class="session-logout" href="/logout">Log out</a></div></nav>', 1)
+        if role == "operator":
+            page = page.replace(
+                '<button class="theme-toggle"',
+                '<a class="nav-link workspace-switch" href="/live" data-live-switch>Live</a>'
+                '<button class="theme-toggle"',
+                1,
+            )
         if role == "viewer":
             page = page.replace("</nav>", '</nav><div class="viewer-access-banner">Viewer access</div>', 1)
         page = _nonce_html(page, request["csp_nonce"])

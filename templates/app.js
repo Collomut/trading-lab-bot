@@ -27,6 +27,15 @@
     });
   }
 
+  for (const link of document.querySelectorAll('[data-live-switch]')) {
+    link.addEventListener('click', (event) => {
+      const accepted = window.confirm(
+        'Open Live workspace?\nLive order entry is disabled. Live trading can lose money.'
+      );
+      if (!accepted) event.preventDefault();
+    });
+  }
+
   // Shimmer only placeholders that have not received their first real value.
   const placeholders = [...document.querySelectorAll('[data-skeleton]')];
   for (const item of placeholders) item.dataset.skeletonInitial = item.textContent.trim();

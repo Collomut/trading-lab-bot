@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <title>Live workspace · Trading Lab</title>
+  <link rel="stylesheet" href="/assets/app.css?v=live1">
+  <script src="/assets/app.js?v=live1" defer></script>
+</head>
+<body>
+<nav class="live-nav">
+  <div class="live-nav-inner">
+    <a class="brand" href="/live">TRADING LAB <span>LIVE</span></a>
+    <div class="live-nav-links" aria-label="Live workspace">
+      <a href="/live" data-live-link="overview">Overview</a>
+      <a href="/live/trade-desk" data-live-link="trade-desk">Trade desk</a>
+      <a href="/live/positions" data-live-link="positions">Positions</a>
+      <a href="/live/orders" data-live-link="orders">Orders</a>
+      <a href="/live/activity" data-live-link="activity">Activity</a>
+    </div>
+    <div class="live-nav-actions">
+      <a class="live-back-link" href="/">Bot workspace</a>
+      <a class="session-logout" href="/logout">Log out</a>
+    </div>
+  </div>
+</nav>
+<main class="container live-workspace">
+  <header class="page-head live-page-head">
+    <div><div class="eyebrow">Separate manual workspace</div><h1 id="live-title">Live overview</h1><p class="intro">Personal live trading workspace. The bot remains separate.</p></div>
+    <div class="live-lock-status"><span class="dot bad"></span><span>Order entry locked</span></div>
+  </header>
+
+  <div id="live-guardrail" class="live-guardrail"><strong>Live account not connected</strong><span>Only public market data is shown. No live orders can be sent.</span></div>
+
+  <section class="live-panel live-overview" data-live-panel="overview">
+    <div class="live-status-grid">
+      <article class="card live-status-card"><span>Account connection</span><strong id="live-account-state">Not connected</strong><small>Live account data is unavailable.</small></article>
+      <article class="card live-status-card"><span>Order entry</span><strong>Disabled</strong><small>No live order handler is enabled.</small></article>
+      <article class="card live-status-card"><span>Bot workspace</span><strong>Separate</strong><small>Bot controls and Demo records stay in the bot area.</small></article>
+    </div>
+    <section class="card live-next-steps"><div class="eyebrow">Workspace status</div><h2>Live trading is not configured</h2><p>Connect and reconcile a dedicated live account before enabling any order controls. This page does not read account balances or use bot credentials.</p><a class="button live-primary-link" href="/live/trade-desk">Open live trade desk</a></section>
+  </section>
+
+  <section class="live-panel" data-live-panel="trade-desk">
+    <div class="live-trade-layout">
+      <section class="card live-chart-card">
+        <div class="live-card-heading"><div><div class="eyebrow">Public spot market</div><h2 id="live-market-title">Market chart</h2></div><div class="live-chart-selects"><label class="sr-only" for="live-symbol">Market</label><select id="live-symbol" aria-label="Choose market" disabled><option>Loading markets…</option></select><label class="sr-only" for="live-timeframe">Chart interval</label><select id="live-timeframe" aria-label="Chart interval"><option value="15m">15 minutes</option><option value="1h" selected>1 hour</option><option value="4h">4 hours</option><option value="1d">1 day</option></select></div></div>
+        <div class="live-price-line"><strong id="live-price">—</strong><span id="live-change">Waiting for chart data</span></div>
+        <div class="live-canvas-wrap"><canvas id="live-chart" aria-label="Public market candlestick chart"></canvas><p id="live-chart-message">Loading public candles…</p></div>
+        <div class="live-chart-foot"><span id="live-data-source">Public Binance Spot market data</span><span id="live-updated">Waiting for data</span></div>
+      </section>
+      <aside class="card live-order-card">
+        <div class="eyebrow">Manual order preview</div><h2>Place a live trade</h2>
+        <p class="help">Controls are locked until a live account is separately configured and reconciled.</p>
+        <label class="manual-field-label" for="live-order-market">Market</label><select id="live-order-market" disabled><option>Not connected</option></select>
+        <label class="manual-field-label" for="live-order-amount">Spend amount (USDT)</label><input id="live-order-amount" type="number" placeholder="Unavailable" disabled>
+        <label class="manual-stop-choice"><input type="checkbox" disabled> Use protective stop</label>
+        <div class="live-locked-actions"><button class="button" type="button" disabled>Buy locked</button><button class="button secondary" type="button" disabled>Sell locked</button></div>
+        <p class="live-order-lock-note">No real orders will be submitted from this workspace yet.</p>
+      </aside>
+    </div>
+  </section>
+
+  <section class="live-panel" data-live-panel="positions">
+    <section class="card live-empty-state"><div class="eyebrow">Live portfolio</div><h2>No live position feed</h2><p>Positions are unavailable until a dedicated live account connection and reconciliation service are configured.</p></section>
+  </section>
+  <section class="live-panel" data-live-panel="orders">
+    <section class="card live-empty-state"><div class="eyebrow">Live order status</div><h2>No live order feed</h2><p>This workspace cannot submit or retrieve live orders yet. Demo order history is not shown here.</p></section>
+  </section>
+  <section class="live-panel" data-live-panel="activity">
+    <section class="card live-empty-state"><div class="eyebrow">Live audit trail</div><h2>No live activity recorded</h2><p>Live account activity will appear here only after a separate live ledger is implemented and tested.</p></section>
+  </section>
+  <footer>Charts use public spot prices. They are market data, not forecasts or account quotes.</footer>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const view = document.body.dataset.liveView || 'overview';
+  const titles = {overview:'Live overview','trade-desk':'Live trade desk',positions:'Live positions',orders:'Live orders',activity:'Live activity'};
+  document.title = `${titles[view] || titles.overview} · Trading Lab`;
+  $('live-title').textContent = titles[view] || titles.overview;
+  document.querySelectorAll('[data-live-panel]').forEach(panel => { panel.hidden = panel.dataset.livePanel !== view; });
+  document.querySelectorAll('[data-live-link]').forEach(link => {
+    if (link.dataset.liveLink === view) { link.classList.add('active'); link.setAttribute('aria-current','page'); }
+  });
+
+  const canvas = $('live-chart'), ctx = canvas.getContext('2d');
+  let markets = [], candles = [], lastPrice = null;
+  const format = n => Number.isFinite(Number(n)) ? Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:8}) : '—';
+  function draw() {
+    if (!canvas || !ctx) return;
+    const rect=canvas.getBoundingClientRect();if(!rect.width||!rect.height)return;
+    const ratio=window.devicePixelRatio||1;canvas.width=Math.round(rect.width*ratio);canvas.height=Math.round(rect.height*ratio);ctx.setTransform(ratio,0,0,ratio,0,0);
+    const w=rect.width,h=rect.height,pad={l:12,r:68,t:16,b:24};ctx.clearRect(0,0,w,h);
+    if(!candles.length)return;
+    const shown=candles.slice(-80),values=shown.flatMap(c=>[c.low,c.high]);if(lastPrice>0)values.push(lastPrice);
+    const lo=Math.min(...values),hi=Math.max(...values),span=Math.max(hi-lo,Math.abs(hi)*0.001,1e-8),y=v=>pad.t+(hi-v)/span*(h-pad.t-pad.b),slot=(w-pad.l-pad.r)/shown.length,body=Math.max(2,slot*.58);
+    ctx.font='11px system-ui,sans-serif';ctx.textAlign='right';ctx.textBaseline='middle';
+    for(let i=0;i<5;i++){const value=hi-span*i/4,yy=y(value);ctx.strokeStyle='#28333b';ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.fillStyle='#8d9aa2';ctx.fillText(format(value),w-5,yy);}
+    shown.forEach((c,i)=>{const x=pad.l+i*slot+slot/2,up=c.close>=c.open,color=up?'#33ba93':'#e06d75';ctx.strokeStyle=color;ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(x,y(c.high));ctx.lineTo(x,y(c.low));ctx.stroke();const top=y(Math.max(c.open,c.close)),bottom=y(Math.min(c.open,c.close));ctx.fillRect(x-body/2,top,body,Math.max(1,bottom-top));});
+    if(lastPrice>0){const yy=y(lastPrice);ctx.setLineDash([4,3]);ctx.strokeStyle='#53b6bb';ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.setLineDash([]);}
+  }
+  async function loadCandles() {
+    const symbol=$('live-symbol').value,timeframe=$('live-timeframe').value;if(!symbol)return;
+    $('live-chart-message').textContent='Loading public candles…';
+    try {
+      const response=await fetch(`/api/live/candles?${new URLSearchParams({symbol,timeframe})}`,{cache:'no-store'}),data=await response.json();
+      if(!response.ok)throw Error(data.error||`Market data request failed (${response.status}).`);
+      const rows=(data.candles||[]).map(c=>({time:Number(c.time),open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)}));
+      const step={'15m':900000,'1h':3600000,'4h':14400000,'1d':86400000}[timeframe],now=Date.now();
+      if(!rows.length||rows.some((c,i)=>![c.time,c.open,c.high,c.low,c.close].every(Number.isFinite)||c.time%step!==0||(i&&c.time-rows[i-1].time!==step)||c.low<=0||c.low>Math.min(c.open,c.close)||c.high<Math.max(c.open,c.close)))throw Error('Candles are missing, invalid, or out of order.');
+      const last=rows[rows.length-1];if(last.time>now+2000||now-last.time>step*2)throw Error('Market candles are stale.');
+      candles=rows;lastPrice=Number(data.price);if(!Number.isFinite(lastPrice)||lastPrice<=0)throw Error('Current public market price is unavailable.');
+      $('live-market-title').textContent=symbol;$('live-price').textContent=`$${format(lastPrice)}`;
+      const change=rows.length>1?(last.close-rows[0].close)/rows[0].close*100:0;$('live-change').textContent=`${change>=0?'+':''}${change.toFixed(2)}% across loaded candles`;
+      $('live-data-source').textContent=data.price_source||'Public market data';$('live-updated').textContent=`Updated ${new Date().toLocaleTimeString()}`;$('live-chart-message').hidden=true;draw();
+    } catch(error) { candles=[];lastPrice=null;draw();$('live-chart-message').hidden=false;$('live-chart-message').textContent=error.message||'Chart request failed.';$('live-price').textContent='Unavailable';$('live-change').textContent='Chart unavailable';$('live-updated').textContent='Data check failed'; }
+  }
+  async function loadStatus() {
+    try {
+      const response=await fetch('/api/live/status',{cache:'no-store'}),data=await response.json();
+      if(!response.ok)throw Error(data.error||`Live status request failed (${response.status}).`);
+      markets=Array.isArray(data.symbols)?data.symbols:[];
+      const symbolSelect=$('live-symbol'),orderSelect=$('live-order-market');
+      if(markets.length){symbolSelect.replaceChildren(...markets.map(symbol=>new Option(symbol,symbol)));symbolSelect.disabled=false;orderSelect.replaceChildren(...markets.map(symbol=>new Option(symbol,symbol)));}
+      $('live-account-state').textContent=data.live_account_connected?'Connected':'Not connected';
+      $('live-data-source').textContent=data.market_data_source||'Public market data only';
+      if(view==='trade-desk'&&markets.length)loadCandles();
+    } catch(error) {
+      $('live-account-state').textContent='Status check failed';
+      $('live-guardrail').textContent=`${error.message||error.name} Live orders remain disabled.`;
+      $('live-symbol').disabled=true;
+    }
+  }
+  if(view==='trade-desk'){
+    $('live-symbol').addEventListener('change',loadCandles);
+    $('live-timeframe').addEventListener('change',loadCandles);
+    new ResizeObserver(draw).observe(canvas);
+    setInterval(loadCandles,15000);
+  }
+  loadStatus();
+})();
+</script>
+</body>
+</html>
