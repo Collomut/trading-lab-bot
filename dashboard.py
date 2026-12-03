@@ -29,6 +29,7 @@ from exchange import AccountAccessError, ExchangeConnector
 from strategies import get_strategy
 from risk_manager import RiskManager, normalize_trade_records
 from bot_engine import ESTIMATED_TAKER_FEE_RATE, TradingBot
+from live_manual import LiveManualDesk
 
 logger = logging.getLogger("bot.dashboard")
 _LOGIN_FAILURES: dict[str, list[float]] = {}
@@ -337,6 +338,12 @@ class WebDashboard:
         self.port = port or int(os.getenv("PORT", 5000))
         self.config = BotConfig()
         self.bot = TradingBot(self.config)
+        # Live manual trades use their own exchange connector and order ledger;
+        # the automated Demo bot is deliberately never attached to this path.
+        self.live_manual = LiveManualDesk(
+            self.bot.risk_manager.store,
+            self.config.strategy.trading_pairs,
+        )
         self._status_cache = None
         self._status_cache_time = 0.0
         self._status_cache_ttl = 5.0
@@ -365,7 +372,10 @@ class WebDashboard:
         self.app.router.add_get('/live/{view:trade-desk|positions|orders|activity|account}', self.handle_live_workspace)
         self.app.router.add_get('/api/live/status', self.handle_live_status)
         self.app.router.add_get('/api/live/candles', self.handle_live_candles)
-        self.app.router.add_post('/api/live/orders', self.handle_live_order_disabled)
+        self.app.router.add_get('/api/live/orders', self.handle_live_orders)
+        self.app.router.add_post('/api/live/orders', self.handle_live_manual_order)
+        self.app.router.add_get('/api/live/positions', self.handle_live_positions)
+        self.app.router.add_get('/api/live/activity', self.handle_live_activity)
         self.app.router.add_get('/positions', self.handle_positions)
         self.app.router.add_get('/history', self.handle_history)
         self.app.router.add_get('/logs', self.handle_logs)
@@ -440,29 +450,25 @@ class WebDashboard:
         return response
 
     async def handle_live_status(self, request):
-        """Return public workspace readiness only; never query private/live account APIs."""
-        symbols = [
-            pair.strip() for pair in getattr(self.config.strategy, "trading_pairs", [])
-            if isinstance(pair, str) and pair.strip()
-        ]
-        return web.json_response({
-            "live_account_connected": False,
-            "live_order_submission_enabled": False,
-            "live_execution_configured": False,
-            "credentials_configured": bool(
-                os.getenv("LIVE_API_KEY", "").strip()
-                and os.getenv("LIVE_API_SECRET", "").strip()
-            ),
-            "account_check_available": False,
-            "remaining_setup": [
-                "Add live Binance API credentials through the deployment secret manager.",
-                "Implement and pass an authenticated account and order reconciliation check.",
-                "Choose live risk limits and verify funded account balances before enabling orders.",
-            ],
+        """Return independent manual-Live account state without touching the bot account."""
+        loop = asyncio.get_running_loop()
+        try:
+            state = await loop.run_in_executor(None, self.live_manual.snapshot)
+        except Exception as exc:
+            state = {"connected": False, "ready": False,
+                     "message": f"Live account check failed ({type(exc).__name__}). No order is available."}
+        payload = dict(state)
+        payload.update({
+            "live_account_connected": bool(state.get("connected")),
+            "live_order_submission_enabled": bool(state.get("buy_ready") or state.get("sell_ready") or state.get("ready")),
+            "live_execution_configured": bool(state.get("buy_ready") or state.get("sell_ready") or state.get("ready")),
+            "buy_ready": bool(state.get("buy_ready", state.get("ready"))),
+            "sell_ready": bool(state.get("sell_ready", state.get("ready"))),
+            "account_check_available": True,
             "market_data_source": "public Binance Spot market data",
-            "symbols": symbols,
-            "message": "Live account setup is incomplete. Order entry is disabled.",
-        }, headers={"Cache-Control": "no-store"})
+            "manual_only": True,
+        })
+        return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
     async def handle_live_candles(self, request):
         """Serve only unauthenticated public candles to the live workspace."""
@@ -477,7 +483,10 @@ class WebDashboard:
         if timeframe not in {"15m", "1h", "4h", "1d"}:
             return web.json_response({"error": "Unsupported chart timeframe."}, status=400)
         timeframe_ms = {"15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}[timeframe]
-        public_exchange = getattr(self.bot.exchange, "market_data_exchange", None)
+        try:
+            public_exchange = self.live_manual.public_client()
+        except Exception:
+            public_exchange = None
         if public_exchange is None:
             return web.json_response(
                 {"error": "Unauthenticated public market data is not configured. No private account request was made."},
@@ -544,17 +553,70 @@ class WebDashboard:
             "candles": rows,
         }, headers={"Cache-Control": "no-store"})
 
-    async def handle_live_order_disabled(self, request):
-        """Fail closed for any attempted live-order submission; this endpoint never trades."""
+    async def handle_live_orders(self, request):
+        loop = asyncio.get_running_loop()
+        try:
+            orders = await loop.run_in_executor(None, self.live_manual.orders, 100)
+            return web.json_response({"orders": orders}, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            logger.exception("Live manual order ledger read failed (%s)", type(exc).__name__)
+            return web.json_response({"error": "Live order history could not be loaded."}, status=503,
+                                     headers={"Cache-Control": "no-store"})
+
+    async def handle_live_positions(self, request):
+        loop = asyncio.get_running_loop()
+        state = await loop.run_in_executor(None, self.live_manual.snapshot)
+        if not state.get("connected"):
+            return web.json_response({"error": state.get("message", "Live account is unavailable."), "positions": []},
+                                     status=503, headers={"Cache-Control": "no-store"})
+        positions = [{"symbol": symbol, **details} for symbol, details in (state.get("positions") or {}).items()]
+        return web.json_response({"positions": positions}, headers={"Cache-Control": "no-store"})
+
+    async def handle_live_activity(self, request):
+        loop = asyncio.get_running_loop()
+        try:
+            events = await loop.run_in_executor(None, self.bot.risk_manager.store.list_live_manual_events, 100)
+            return web.json_response({"events": events}, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            logger.exception("Live manual activity read failed (%s)", type(exc).__name__)
+            return web.json_response({"error": "Live activity could not be loaded."}, status=503,
+                                     headers={"Cache-Control": "no-store"})
+
+    async def handle_live_manual_order(self, request):
+        """Submit one operator-confirmed manual Live Spot buy or sell."""
         if not self._is_valid_origin(request):
             return web.json_response(
                 {"success": False, "message": "Same-origin request required. No order was sent."}, status=403
             )
-        return web.json_response({
-            "success": False,
-            "live_order_submission_enabled": False,
-            "message": "Live order submission is disabled. No order was sent.",
-        }, status=423, headers={"Cache-Control": "no-store"})
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict):
+            return web.json_response({"success": False, "message": "Order request is not valid JSON. No order was sent."}, status=400)
+        if payload.get("confirmed") is not True:
+            return web.json_response({"success": False, "message": "Confirm the Live order before sending it."}, status=400)
+        side = payload.get("side")
+        symbol = payload.get("symbol")
+        request_id = payload.get("request_id")
+        amount = payload.get("amount")
+        use_stop_loss = payload.get("use_stop_loss", False)
+        if not isinstance(side, str) or side.lower() not in {"buy", "sell"}:
+            return web.json_response({"success": False, "message": "Choose Buy or Sell. No order was sent."}, status=400)
+        if not isinstance(symbol, str) or not isinstance(request_id, str):
+            return web.json_response({"success": False, "message": "Choose a market and refresh the order form. No order was sent."}, status=400)
+        if not isinstance(use_stop_loss, bool):
+            return web.json_response({"success": False, "message": "Choose whether to use a protective stop. No order was sent."}, status=400)
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(
+            None,
+            lambda: self.live_manual.place_order(
+                side=side.lower(), symbol=symbol, request_id=request_id,
+                amount=amount, use_stop_loss=use_stop_loss,
+            ),
+        )
+        status = 200 if result.get("success") else 409
+        return web.json_response(result, status=status, headers={"Cache-Control": "no-store"})
 
     async def _serve_page(self, filename, request):
         html_path = Path(__file__).parent / "templates" / filename

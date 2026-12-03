@@ -32,15 +32,15 @@
     <div class="live-lock-status"><span class="dot bad"></span><span id="live-order-state">Orders locked</span></div>
   </header>
 
-  <div id="live-guardrail" class="live-guardrail"><strong>Setup incomplete</strong><span>Live orders stay locked until account and safety checks pass.</span></div>
+  <div id="live-guardrail" class="live-guardrail"><strong>Connecting</strong><span>Manual Live orders require a verified Binance account and passing limits.</span></div>
 
   <section class="live-panel live-overview" data-live-panel="overview">
     <div class="live-status-grid">
-      <article class="card live-status-card"><span>Account connection</span><strong id="live-account-state">Not checked</strong><small id="live-credentials-state">Credentials are not configured.</small></article>
-      <article class="card live-status-card"><span>Order entry</span><strong id="live-execution-state">Locked</strong><small id="live-execution-detail">Account reconciliation is not available yet.</small></article>
-      <article class="card live-status-card"><span>Markets</span><strong>Spot</strong><small>Public Binance prices and candles.</small></article>
+      <article class="card live-status-card"><span>Binance account</span><strong id="live-account-state">Not checked</strong><small id="live-credentials-state">API credentials are not configured.</small></article>
+      <article class="card live-status-card"><span>Manual orders</span><strong id="live-execution-state">Locked</strong><small id="live-execution-detail">Bot automation is not connected to this desk.</small></article>
+      <article class="card live-status-card"><span>Account value</span><strong id="live-equity">Unavailable</strong><small id="live-cash">Available USDT unavailable</small></article>
     </div>
-    <section class="card live-next-steps"><div class="eyebrow">Readiness</div><h2 id="live-readiness-title">Live account setup is incomplete</h2><p id="live-readiness-copy">Complete the account and risk checks before placing any real-money order.</p><ul class="live-readiness-list" id="live-readiness-list"><li>Use a Binance Spot key with withdrawals disabled.</li><li>Store credentials in Railway Variables, never in this page.</li><li>Set your maximum spend, open positions, and daily loss limit.</li><li>Verify balances, open orders, and fills against Binance.</li></ul><a class="button live-primary-link" href="/live/account">Review account setup</a></section>
+    <section class="card live-next-steps"><div class="eyebrow">Manual Live status</div><h2 id="live-readiness-title">Checking Binance account</h2><p id="live-readiness-copy">Only orders you review and confirm can be sent from the Live desk.</p><ul class="live-readiness-list" id="live-readiness-list"><li>Bot signals and automated orders do not control this desk.</li><li id="live-limit-summary">Limits load from the Live account check.</li><li id="live-readiness-message">Binance checks have not run yet.</li></ul><a class="button live-primary-link" href="/live/trade-desk">Open trade desk</a></section>
   </section>
 
   <section class="live-panel" data-live-panel="trade-desk">
@@ -52,25 +52,28 @@
         <div class="live-chart-foot"><span id="live-data-source">Public Binance Spot market data</span><span id="live-updated">Waiting for data</span></div>
       </section>
       <aside class="card live-order-card">
-        <div class="eyebrow">Manual order preview</div><h2>Place a live trade</h2>
-        <p class="help">Controls unlock only after account, order, and risk checks pass.</p>
-        <label class="manual-field-label" for="live-order-market">Market</label><select id="live-order-market" disabled><option>Not connected</option></select>
-        <label class="manual-field-label" for="live-order-amount">Spend amount (USDT)</label><input id="live-order-amount" type="number" placeholder="Unavailable" disabled>
-        <label class="manual-stop-choice"><input type="checkbox" disabled> Use protective stop</label>
-        <div class="live-locked-actions"><button class="button" type="button" disabled>Buy locked</button><button class="button secondary" type="button" disabled>Sell locked</button></div>
-        <p class="live-order-lock-note">Orders remain locked until live setup is complete.</p>
+        <div class="eyebrow">Manual order</div><h2 id="live-order-title">Buy or sell</h2>
+        <p class="help">Each order needs your review and confirmation. No bot signals or automatic trades.</p>
+        <label class="manual-field-label" for="live-order-market">Market</label><select id="live-order-market" disabled><option>Loading markets…</option></select>
+        <label class="manual-field-label" for="live-order-side">Action</label><select id="live-order-side"><option value="buy">Buy</option><option value="sell">Sell</option></select>
+        <label class="manual-field-label" id="live-order-amount-label" for="live-order-amount">Spend amount (USDT)</label><input id="live-order-amount" type="number" min="5" step="0.01" inputmode="decimal" autocomplete="off" placeholder="Connect Binance to continue" disabled>
+        <p class="help" id="live-order-limit">Maximum buy amount: unavailable</p>
+        <label class="manual-stop-choice" id="live-stop-choice"><input id="live-use-stop" type="checkbox" checked disabled> Add Binance stop at 2% below fill</label>
+        <div id="live-no-stop-warning" class="notice compact warning" hidden>No stop will be placed. Loss can reach the full amount invested; monitor the position.</div>
+        <div class="live-locked-actions"><button id="live-submit-order" class="button" type="button" disabled>Connect account</button></div>
+        <p class="live-order-lock-note" id="live-order-message">No order has been sent.</p>
       </aside>
     </div>
   </section>
 
   <section class="live-panel" data-live-panel="positions">
-    <section class="card live-empty-state"><div class="eyebrow">Portfolio</div><h2>No live position feed</h2><p>Positions will appear after the Binance account connection and reconciliation checks are implemented.</p></section>
+    <section class="card live-empty-state"><div class="eyebrow">Portfolio</div><h2>Spot holdings</h2><p>Balances are read from Binance. This page does not infer holdings from the bot.</p><div id="live-positions-list" class="live-record-list">Connect Binance to view available holdings.</div></section>
   </section>
   <section class="live-panel" data-live-panel="orders">
-    <section class="card live-empty-state"><div class="eyebrow">Order status</div><h2>No live order feed</h2><p>Live order submission and order-history checks are not implemented yet.</p></section>
+    <section class="card live-empty-state"><div class="eyebrow">Order status</div><h2>Manual Live orders</h2><p>Order status is recorded separately from the bot and Demo order history.</p><div id="live-orders-list" class="live-record-list">Loading Live orders…</div></section>
   </section>
   <section class="live-panel" data-live-panel="activity">
-    <section class="card live-empty-state"><div class="eyebrow">Activity</div><h2>No live activity recorded</h2><p>Orders and account events will appear here after live account reconciliation is configured.</p></section>
+    <section class="card live-empty-state"><div class="eyebrow">Activity</div><h2>Manual Live activity</h2><p>Only actions and checks from this Live desk appear here.</p><div id="live-activity-list" class="live-record-list">Loading Live activity…</div></section>
   </section>
   <section class="live-panel" data-live-panel="account">
     <section class="card live-account-setup">
@@ -78,21 +81,21 @@
       <p class="help">Credentials are never entered into the dashboard. Add them only through Railway’s secret variables when you are ready.</p>
       <div class="live-setup-grid">
         <article><span>Credentials</span><strong id="live-account-credentials">Not configured</strong><small>Stored server-side only</small></article>
-        <article><span>Account check</span><strong>Not available</strong><small>Authenticated reconciliation must be completed before orders can unlock.</small></article>
-        <article><span>Live orders</span><strong>Disabled</strong><small>This deployment cannot submit live orders.</small></article>
+        <article><span>Account check</span><strong id="live-account-check">Waiting</strong><small id="live-account-check-detail">Private account checks run server-side.</small></article>
+        <article><span>Manual orders</span><strong id="live-order-permission">Locked</strong><small>Only confirmed manual orders; no automated bot orders.</small></article>
       </div>
       <h3>Before starting</h3>
       <ol class="live-readiness-list">
-        <li>Create a Binance Spot API key. Allow reading and Spot trading only; keep withdrawals, margin, and futures disabled.</li>
-        <li>Restrict the key to the host’s trusted IP address where a stable outbound IP is available.</li>
-        <li>Store the key and secret in the deployment secret manager. Never paste them into this dashboard, chat, or source code.</li>
-        <li>Choose the maximum amount per trade, open-position limit, stop-loss preference, and daily loss limit.</li>
-        <li>Reconcile live balances, open orders, and trade fills, then verify the protections before enabling orders.</li>
+        <li>Create a Binance API key with read access and Spot trading. Keep withdrawals, margin, and futures disabled.</li>
+        <li>Restrict the key to the Railway service’s trusted static outbound IP. Live orders stay locked without IP restriction.</li>
+        <li>Add LIVE_API_KEY and LIVE_API_SECRET as Railway variables. Never paste them into this dashboard, chat, or source code.</li>
+        <li>Default limits: 5% account value per buy, 10% of free USDT, 15% total exposure, 3 open markets, and a 2% daily buy pause.</li>
+        <li>Orders unlock only after Binance permissions, balances, prices, open orders, and risk checks pass.</li>
       </ol>
-      <p class="live-order-lock-note">Account connection and live order execution still need implementation and verification. Nothing on this page can place an order.</p>
+      <p class="live-order-lock-note">A stop is optional. Without it, a position can lose most or all of its value. The daily pause blocks new buys; sells remain available.</p>
     </section>
   </section>
-  <footer>Charts use public spot prices. They are market data, not forecasts or account quotes.</footer>
+  <footer>Market orders can fill at a different price than shown. Prices and estimated values are not guaranteed.</footer>
 </main>
 <script>
 (() => {
@@ -108,8 +111,45 @@
   });
 
   const canvas = $('live-chart'), ctx = canvas.getContext('2d');
-  let markets = [], candles = [], lastPrice = null;
+  let markets = [], candles = [], lastPrice = null, liveStatus = null;
   const format = n => Number.isFinite(Number(n)) ? Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:8}) : '—';
+  const money = n => Number.isFinite(Number(n)) ? Number(n).toLocaleString(undefined,{style:'currency',currency:'USD',maximumFractionDigits:2}) : 'Unavailable';
+  function updateOrderForm() {
+    const side=$('live-order-side').value, symbol=$('live-order-market').value;
+    const base=(symbol||'').split('/')[0], position=liveStatus?.positions?.[symbol];
+    const canSubmit=side==='buy'?(liveStatus?.buy_ready??liveStatus?.ready):(liveStatus?.sell_ready??liveStatus?.ready);
+    const input=$('live-order-amount'), stop=$('live-stop-choice'), warning=$('live-no-stop-warning');
+    input.disabled=!canSubmit;
+    $('live-order-market').disabled=!markets.length;
+    $('live-symbol').disabled=!markets.length;
+    $('live-use-stop').disabled=side!=='buy'||!(liveStatus?.buy_ready??liveStatus?.ready);
+    $('live-order-title').textContent=side==='buy'?'Buy '+(symbol||'Spot market'):'Sell '+(symbol||'Spot market');
+    $('live-order-amount-label').textContent=side==='buy'?'Spend amount (USDT)':`Sell amount (${base||'coin'})`;
+    input.placeholder=canSubmit?(side==='buy'?'Enter USDT amount':`Up to ${format(position?.amount||0)} ${base}`):'Account check required';
+    input.max=side==='buy'?String(liveStatus?.max_order_usdt||''):String(position?.amount||0);
+    $('live-order-limit').textContent=side==='buy'
+      ? `Maximum buy: ${money(liveStatus?.max_order_usdt)} · 5% of equity and 10% of available USDT`
+      : `Available to sell: ${position?format(position.amount)+' '+base:'No configured-market holding found'}`;
+    stop.hidden=side!=='buy';
+    warning.hidden=side!=='buy'||$('live-use-stop').checked;
+    const amount=Number(input.value), maximum=Number(input.max);
+    const valid=Number.isFinite(amount)&&amount>0&&Number.isFinite(maximum)&&maximum>0&&amount<=maximum;
+    const button=$('live-submit-order');
+    button.disabled=!canSubmit||!valid||(side==='sell'&&!position);
+    button.textContent=!canSubmit?(side==='buy'?'Buys paused':'Sells locked'):side==='buy'?'Review buy':'Review sell';
+  }
+  function renderRecords(node, rows, empty) {
+    if(!node)return;
+    node.replaceChildren();
+    if(!rows?.length){node.textContent=empty;return;}
+    for(const item of rows){
+      const row=document.createElement('article');row.className='live-record-row';
+      const title=document.createElement('strong');title.textContent=`${item.symbol||'Account'} · ${String(item.side||item.event_type||'Update').replaceAll('_',' ').toUpperCase()}`;
+      const detail=document.createElement('span');detail.textContent=[item.state, item.amount?`Amount ${format(item.amount)}`:'', item.filled?`Filled ${format(item.filled)}`:'', item.average?`Avg ${format(item.average)}`:''].filter(Boolean).join(' · ');
+      const time=document.createElement('time');const stamp=item.created_at||item.updated_at;if(stamp){const d=new Date(stamp);time.textContent=Number.isNaN(d.getTime())?'':d.toLocaleString();}
+      row.append(title,detail,time);node.append(row);
+    }
+  }
   function draw() {
     if (!canvas || !ctx) return;
     const rect=canvas.getBoundingClientRect();if(!rect.width||!rect.height)return;
@@ -144,31 +184,74 @@
       const response=await fetch('/api/live/status',{cache:'no-store'}),data=await response.json();
       if(!response.ok)throw Error(data.error||`Live status request failed (${response.status}).`);
       markets=Array.isArray(data.symbols)?data.symbols:[];
+      liveStatus=data;
       const symbolSelect=$('live-symbol'),orderSelect=$('live-order-market');
       if(markets.length){symbolSelect.replaceChildren(...markets.map(symbol=>new Option(symbol,symbol)));symbolSelect.disabled=false;orderSelect.replaceChildren(...markets.map(symbol=>new Option(symbol,symbol)));}
       setText('live-account-state',data.live_account_connected?'Connected':'Not connected');
       setText('live-credentials-state',data.credentials_configured?'Credentials detected':'Credentials are not configured');
       setText('live-account-credentials',data.credentials_configured?'Detected':'Not configured');
       setText('live-execution-state',data.live_order_submission_enabled?'Ready':'Locked');
-      setText('live-order-state',data.live_order_submission_enabled?'Order entry enabled':'Orders locked');
-      setText('live-execution-detail',data.account_check_available?'Account check available':'Authenticated account and order checks are not configured.');
-      setText('live-readiness-title',data.credentials_configured?'Account check required':'Live account setup is incomplete');
-      setText('live-readiness-copy',data.credentials_configured?'Credentials are present. Complete an authenticated reconciliation before any order can be enabled.':'Complete the account and risk checks before placing any real-money order.');
-      $('live-data-source').textContent=data.market_data_source||'Public market data only';
+      setText('live-order-state',data.buy_ready?'Manual orders ready':data.sell_ready?'Buys paused · sells available':'Manual orders locked');
+      setText('live-execution-detail',data.message||'Account and safety checks are required.');
+      setText('live-readiness-title',data.buy_ready?'Manual trading ready':data.sell_ready?'New buys paused':'Account check needs attention');
+      setText('live-readiness-copy',data.buy_ready?'Choose a market and confirm each order yourself. The bot is not connected to this desk.':data.sell_ready?'Buys are paused. You can still sell an existing holding.':'No order can be sent until the account and safety checks pass.');
+      setText('live-equity',money(data.account_value_usdt));setText('live-cash',`${money(data.free_usdt)} available USDT`);
+      setText('live-account-check',data.ready?'Passed':data.credentials_configured?'Review':'Waiting');
+      setText('live-account-check-detail',data.message||'');setText('live-order-permission',data.ready?'Ready':'Locked');
+      setText('live-limit-summary',data.limits?`Order cap ${data.limits.per_order_equity_pct}% equity; total exposure cap ${data.limits.max_total_exposure_pct}%; ${data.limits.max_open_positions} positions; daily buy pause ${data.limits.daily_loss_pause_pct}%.`:'Default limits load after account check.');
+      setText('live-readiness-message',data.message||'');
+      const guard=$('live-guardrail');guard.replaceChildren();const strong=document.createElement('strong');strong.textContent=data.buy_ready?'Manual orders ready':data.sell_ready?'Buys paused':'Manual orders locked';const span=document.createElement('span');span.textContent=data.message||'Complete the Binance account checks.';guard.append(strong,span);
+      $('live-data-source').textContent=data.market_data_source||'Public market data';
+      updateOrderForm();
       if(view==='trade-desk'&&markets.length)loadCandles();
     } catch(error) {
       setText('live-account-state','Status check failed');
-      $('live-guardrail').textContent=`${error.message||error.name} Live orders remain disabled.`;
+      $('live-guardrail').textContent=`${error.message||error.name} Manual orders are locked.`;
       if($('live-symbol')) $('live-symbol').disabled=true;
+    }
+  }
+  async function refreshRecords(){
+    if(view==='positions'){
+      try{const r=await fetch('/api/live/positions',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);renderRecords($('live-positions-list'),d.positions,'No supported Spot holdings.');}
+      catch(e){$('live-positions-list').textContent=e.message||'Account balances unavailable.';}
+    }
+    if(view==='orders'){
+      try{const r=await fetch('/api/live/orders',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);renderRecords($('live-orders-list'),d.orders,'No manual Live orders recorded.');}
+      catch(e){$('live-orders-list').textContent=e.message||'Live orders unavailable.';}
+    }
+    if(view==='activity'){
+      try{const r=await fetch('/api/live/activity',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);renderRecords($('live-activity-list'),d.events,'No Live activity recorded.');}
+      catch(e){$('live-activity-list').textContent=e.message||'Live activity unavailable.';}
     }
   }
   if(view==='trade-desk'){
     $('live-symbol').addEventListener('change',loadCandles);
+    $('live-order-market').addEventListener('change',updateOrderForm);
+    $('live-order-side').addEventListener('change',updateOrderForm);
+    $('live-order-amount').addEventListener('input',updateOrderForm);
+    $('live-use-stop').addEventListener('change',updateOrderForm);
+    $('live-submit-order').addEventListener('click',async()=>{
+      const side=$('live-order-side').value,symbol=$('live-order-market').value,amount=Number($('live-order-amount').value);
+      const canSubmit=side==='buy'?(liveStatus?.buy_ready??liveStatus?.ready):(liveStatus?.sell_ready??liveStatus?.ready);
+      if(!canSubmit||!symbol||!Number.isFinite(amount)||amount<=0)return;
+      const useStop=side==='buy'&&$('live-use-stop').checked;
+      const price=Number(lastPrice),approx=side==='buy'&&price>0?`${format(amount/price)} ${symbol.split('/')[0]}`:side==='sell'&&price>0?`about ${money(amount*price)}`:'unavailable';
+      const risk=useStop?'Exchange stop: 2% below confirmed fill.':'No stop is selected; the full invested amount may be lost.';
+      if(!confirm(`Send manual LIVE ${side.toUpperCase()} for ${symbol}?\n${side==='buy'?`Spend: ${money(amount)} USDT`:`Sell: ${format(amount)} ${symbol.split('/')[0]}`}\nEstimated amount: ${approx}\n${risk}\nMarket prices can move; fees apply.`))return;
+      const button=$('live-submit-order'),out=$('live-order-message');button.disabled=true;out.textContent='Checking account and sending your confirmed manual order…';
+      try{
+        const r=await fetch('/api/live/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({side,symbol,amount,use_stop_loss:useStop,confirmed:true,request_id:crypto.randomUUID().replaceAll('-','')})});
+        const data=await r.json();out.textContent=data.message||`Order request returned ${r.status}.`;out.className='live-order-lock-note '+(data.success?'positive':'negative');
+        $('live-order-amount').value='';await loadStatus();await refreshRecords();
+      }catch(error){out.textContent='Connection was lost before the result arrived. Check Orders and Binance before retrying.';out.className='live-order-lock-note negative';}
+      finally{await loadStatus();updateOrderForm();}
+    });
     $('live-timeframe').addEventListener('change',loadCandles);
     new ResizeObserver(draw).observe(canvas);
     setInterval(loadCandles,15000);
   }
-  loadStatus();
+  loadStatus().then(refreshRecords);
+  setInterval(()=>{loadStatus();refreshRecords();},15000);
 })();
 </script>
 </body>

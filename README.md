@@ -2,7 +2,7 @@
 
 Python crypto market research and paper-trading bot.
 
-> **Paper/Testnet only. Live order placement is disabled.** The strategy has not demonstrated a profitable edge; backtests are research, not a forecast.
+> **Automated bot execution stays paper/Testnet only.** A separate operator-confirmed Live Spot desk is available only after its own restricted API credentials and account checks pass. The automated strategy has not demonstrated a profitable edge; backtests are research, not a forecast.
 
 ## Run locally
 
@@ -22,7 +22,8 @@ python main.py --once
 - Deploy from the `testnet-prelaunch-safeguards` branch. To auto-deploy on push, connect the GitHub repository `Collomut/trading-lab-bot` (project → Settings → Source → GitHub) and set that branch as the deploy branch. Pushing to it then triggers a Railpack rebuild and deploy automatically.
 - Keep one replica and mount a Volume at `/app/data` with `DATA_DIR=/app/data`.
 - Set a long random `DASHBOARD_TOKEN`; optionally set a different long random `DASHBOARD_VIEWER_TOKEN` for read-only market and strategy views. Sign-ins use a non-persistent, HttpOnly, SameSite=Strict session cookie with a 30-minute server-side expiry; HTTPS uses Secure and the `__Host-` cookie prefix. The glossary and dashboard pages require sign-in. Keep tokens, exchange keys, and `DATABASE_URL` in Railway variables (never in the repo). Required exchange variables are `API_KEY`/`API_SECRET` for the selected paper environment, or `DEMO_API_KEY`/`DEMO_API_SECRET` when using Binance Demo keys.
-- Keep `PAPER_TRADING=true` and select `PAPER_ENVIRONMENT=demo` or `testnet` to match the configured credentials. Live orders are blocked in this build.
+- Keep `PAPER_TRADING=true` and select `PAPER_ENVIRONMENT=demo` or `testnet` for the automated bot. That bot remains separate from Live manual trading.
+- To prepare Live manual Spot, enable Railway Static Outbound IPs and allowlist every assigned IP on a separate Binance API key. Give the key read and Spot permissions only; disable withdrawals, margin, and futures. Add only `LIVE_API_KEY` and `LIVE_API_SECRET` to Railway. The desk stays locked unless Binance confirms IP restriction, safe permissions, fresh balances/prices, no unknown orders, and risk limits. Defaults: 5% of account value and 10% of free USDT per buy, 15% total exposure, 3 open markets, and a 2% daily buy pause. The stop is optional; without it, the full investment is at risk. Do not use Live until these checks pass and you understand the loss risk.
 - Startup runs `start.py`, which completes the guarded SQLite-to-Postgres migration check before replacing itself with the dashboard/worker; a migration error prevents startup.
 - Account or order reconciliation failures halt trading. Process-monitored exits also depend on the worker and network staying online.
 - Railway uses the repository's Railpack configuration with Infrastructure as
@@ -37,6 +38,7 @@ python main.py --once
 - `python main.py --once` can place paper orders in the configured Demo or Testnet account. Do not use it as a read-only health check.
 - `python main.py --backtest` is an exploratory replay for legacy strategies; it does not simulate the EMA72 candidate or dynamic routing. Use dedicated research scripts and documented historical data for candidate evaluation.
 - SQLite remains the default local store. Setting `DATABASE_URL` enables the guarded Postgres/Supabase store and import check.
+- Live manual orders, order intents, account checks, and activity use separate `live_manual_*` records. No bot signal or Demo order handler sends a Live order.
 
 ## Project notes
 

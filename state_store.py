@@ -69,6 +69,22 @@ class StateStore:
                     payload TEXT NOT NULL,
                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 );
+                CREATE TABLE IF NOT EXISTS live_manual_orders (
+                    client_order_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL,
+                    amount TEXT NOT NULL, state TEXT NOT NULL, exchange_order_id TEXT,
+                    filled TEXT NOT NULL DEFAULT '0', average TEXT, request_json TEXT NOT NULL,
+                    response_json TEXT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                );
+                CREATE INDEX IF NOT EXISTS live_manual_orders_created_idx ON live_manual_orders(created_at);
+                CREATE TABLE IF NOT EXISTS live_manual_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL,
+                    details_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                );
+                CREATE TABLE IF NOT EXISTS live_manual_state (
+                    key TEXT PRIMARY KEY, value_json TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS trades_created_idx ON trades (created_at);
                 INSERT OR IGNORE INTO schema_migrations (version, description)
                 VALUES (1, 'Base schema: state, positions, order_intents, audit_events');
@@ -180,6 +196,105 @@ class StateStore:
         except Exception:
             # Audit visibility is best-effort; it must not block a safety-managed order flow.
             pass
+
+    def create_live_manual_order_intent(self, client_order_id, symbol, side, amount, request):
+        """Persist an isolated manual-Live intent before any Binance order call."""
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO live_manual_orders(client_order_id,symbol,side,amount,state,request_json) VALUES(?,?,?,?,?,?)",
+                (client_order_id, symbol, side.upper(), str(amount), "PENDING",
+                 json.dumps(request, allow_nan=False, separators=(",", ":"))),
+            )
+            conn.commit()
+        self.append_live_manual_event("order_intent_created", {
+            "client_order_id": client_order_id, "symbol": symbol,
+            "side": side.lower(), "state": "PENDING",
+        })
+
+    def update_live_manual_order(self, client_order_id, state, *, exchange_order_id=None,
+                                 filled=None, average=None, response=None):
+        allowed = {
+            "PENDING": {"SUBMITTED", "UNKNOWN", "OPEN", "PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED"},
+            "SUBMITTED": {"UNKNOWN", "OPEN", "PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED"},
+            "UNKNOWN": {"UNKNOWN", "OPEN", "PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED"},
+            "OPEN": {"UNKNOWN", "OPEN", "PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED"},
+            "PARTIALLY_FILLED": {"UNKNOWN", "PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED", "REJECTED"},
+            "FILLED": {"FILLED"}, "CANCELED": {"CANCELED"},
+            "EXPIRED": {"EXPIRED"}, "REJECTED": {"REJECTED"},
+        }
+        row = self.get_live_manual_order(client_order_id)
+        if not row or state not in allowed.get(row["state"], set()):
+            raise ValueError("Invalid or missing live manual order-state transition")
+        response_json = json.dumps(response, allow_nan=False, separators=(",", ":")) if response is not None else None
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE live_manual_orders SET state=?,exchange_order_id=COALESCE(?,exchange_order_id),filled=COALESCE(?,filled),average=COALESCE(?,average),response_json=COALESCE(?,response_json),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE client_order_id=?",
+                (state, exchange_order_id, str(filled) if filled is not None else None,
+                 str(average) if average is not None else None, response_json, client_order_id),
+            )
+            conn.commit()
+        self.append_live_manual_event("order_state_changed", {
+            "client_order_id": client_order_id, "symbol": row["symbol"],
+            "side": row["side"].lower(), "state": state,
+            "filled": str(filled) if filled is not None else row["filled"],
+        })
+
+    @staticmethod
+    def _decode_live_manual_order(row):
+        item = dict(row)
+        for field in ("request_json", "response_json"):
+            if item.get(field):
+                try:
+                    item[field] = json.loads(item[field])
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    item[field] = None
+        return item
+
+    def get_live_manual_order(self, client_order_id):
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT * FROM live_manual_orders WHERE client_order_id=?", (client_order_id,)).fetchone()
+        return self._decode_live_manual_order(row) if row else None
+
+    def list_live_manual_orders(self, limit=100):
+        limit = max(1, min(int(limit), 500))
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT * FROM live_manual_orders ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        return [self._decode_live_manual_order(row) for row in rows]
+
+    def unresolved_live_manual_orders(self):
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM live_manual_orders WHERE state IN ('PENDING','SUBMITTED','UNKNOWN','OPEN','PARTIALLY_FILLED') ORDER BY created_at"
+            ).fetchall()
+        return [self._decode_live_manual_order(row) for row in rows]
+
+    def append_live_manual_event(self, event_type, details):
+        encoded = json.dumps(details, allow_nan=False, separators=(",", ":"))
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT INTO live_manual_events(event_type,details_json) VALUES(?,?)", (event_type, encoded))
+            conn.commit()
+
+    def list_live_manual_events(self, limit=100):
+        limit = max(1, min(int(limit), 500))
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT id,event_type,details_json,created_at FROM live_manual_events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [{"id": row["id"], "event_type": row["event_type"],
+                 "details": json.loads(row["details_json"]), "created_at": row["created_at"]} for row in rows]
+
+    def read_live_manual_state(self, key):
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT value_json FROM live_manual_state WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def write_live_manual_state(self, key, value):
+        encoded = json.dumps(value, allow_nan=False, separators=(",", ":"))
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT INTO live_manual_state(key,value_json) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json", (key, encoded))
+            conn.commit()
 
     def update_order(self, client_order_id, state, *, exchange_order_id=None, filled=None, average=None, response=None):
         row = self.get_order(client_order_id)

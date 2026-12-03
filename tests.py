@@ -43,6 +43,7 @@ for _k in (
     "MAX_TESTNET_PRICE_DIVERGENCE_PCT", "MAX_SIGNAL_FILL_DIVERGENCE_BPS",
     "EXCHANGE", "API_KEY", "API_SECRET", "DEMO_API_KEY", "DEMO_API_SECRET",
     "PAPER_TRADING", "PAPER_ENVIRONMENT", "FALLBACK_TO_SIMULATION", "ALLOW_LIVE_TRADING",
+    "LIVE_API_KEY", "LIVE_API_SECRET",
     "LOG_LEVEL", "LOG_FILE",
 ):
     os.environ.pop(_k, None)
@@ -79,6 +80,7 @@ from exchange import (
     filter_closed_ohlcv,
     validate_candle_sequence,
 )
+from live_manual import LiveManualDesk
 from main import run_backtest
 from risk_manager import Position, RiskManager, calculate_parkinson_volatility, normalize_trade_records
 from state_store import StateStore
@@ -6016,7 +6018,8 @@ class TestCandlesDashboardHandler(unittest.TestCase):
         public_exchange.fetch_ticker.return_value = {
             "last": 104.0, "timestamp": now_ms,
         }
-        dashboard.bot.exchange.market_data_exchange = public_exchange
+        dashboard.live_manual = Mock()
+        dashboard.live_manual.public_client.return_value = public_exchange
 
         class Request:
             query = {"symbol": "BTC/USDT", "timeframe": "1h"}
@@ -6069,7 +6072,8 @@ class TestCandlesDashboardHandler(unittest.TestCase):
             [candle_time, 100.0, 99.0, 98.0, 103.0, 12.5],
         ]
         public_exchange.fetch_ticker.return_value = {"last": 104.0, "timestamp": now_ms}
-        dashboard.bot.exchange.market_data_exchange = public_exchange
+        dashboard.live_manual = Mock()
+        dashboard.live_manual.public_client.return_value = public_exchange
 
         class Request:
             query = {"symbol": "BTC/USDT", "timeframe": "1h"}
@@ -6162,6 +6166,194 @@ class TestReconcileOrdersDashboardHandler(unittest.TestCase):
             rejected = finish(dashboard.handle_reconcile_orders_only(evil))
         self.assertEqual(rejected.status, 403)
         dashboard.bot.reconcile_orders_only.assert_called_once_with()
+
+
+class TestLiveManualDesk(unittest.TestCase):
+    """Live manual orders are isolated, permission-checked, risk-bounded, and idempotent."""
+
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.store = StateStore(Path(self.temp.name) / "state.sqlite3")
+        self.now = time.time()
+        self.exchange = Mock()
+        self.exchange.markets = {
+            "BTC/USDT": {"limits": {"amount": {"min": 0.00001}, "cost": {"min": 5}}},
+            "ETH/USDT": {"limits": {"amount": {"min": 0.0001}, "cost": {"min": 5}}},
+        }
+        self.exchange.market.side_effect = lambda symbol: self.exchange.markets[symbol]
+        self.exchange.sapiGetAccountApiRestrictions.return_value = {
+            "enableReading": True, "enableSpotAndMarginTrading": True,
+            "enableWithdrawals": False, "enableMargin": False,
+            "enableFutures": False, "ipRestrict": True,
+        }
+        self.exchange.privateGetAccount.return_value = {"canTrade": True, "permissions": ["SPOT"]}
+        self.exchange.fetch_balance.return_value = {
+            "total": {"USDT": 10000, "BTC": 0, "ETH": 0},
+            "free": {"USDT": 10000, "BTC": 0, "ETH": 0},
+        }
+        self.exchange.fetch_open_orders.return_value = []
+        self.exchange.fetch_ticker.side_effect = lambda symbol: {
+            "last": 60000 if symbol == "BTC/USDT" else 3000,
+            "timestamp": int(self.now * 1000),
+        }
+        self.exchange.amount_to_precision.side_effect = lambda symbol, amount: str(amount)
+        self.exchange.price_to_precision.side_effect = lambda symbol, price: str(price)
+        self.exchange.fetch_order.side_effect = ccxt.OrderNotFound("order not visible")
+        self.desk = LiveManualDesk(
+            self.store, ["BTC/USDT", "ETH/USDT"],
+            exchange_factory=lambda _settings: self.exchange, clock=lambda: self.now,
+        )
+        self.credentials = patch.dict(os.environ, {"LIVE_API_KEY": "test-key", "LIVE_API_SECRET": "test-secret"})
+        self.credentials.start()
+        self.addCleanup(self.credentials.stop)
+
+    def test_missing_credentials_keep_manual_orders_unavailable(self):
+        with patch.dict(os.environ, {"LIVE_API_KEY": "", "LIVE_API_SECRET": ""}):
+            state = self.desk.snapshot(force=True)
+        self.assertFalse(state["connected"])
+        self.assertFalse(state["ready"])
+        self.assertNotIn("test-secret", json.dumps(state))
+        self.exchange.load_markets.assert_not_called()
+
+    def test_snapshot_uses_independent_account_and_demo_matched_safer_caps(self):
+        state = self.desk.snapshot(force=True)
+        self.assertTrue(state["connected"])
+        self.assertTrue(state["ready"])
+        self.assertEqual(state["max_order_usdt"], 500)
+        self.assertEqual(state["limits"]["max_total_exposure_pct"], 15)
+        self.assertEqual(state["limits"]["max_open_positions"], 3)
+        self.exchange.fetch_balance.assert_called()
+
+    def test_withdrawal_permission_or_unknown_open_order_locks_orders(self):
+        self.exchange.sapiGetAccountApiRestrictions.return_value["enableWithdrawals"] = True
+        state = self.desk.snapshot(force=True)
+        self.assertFalse(state["ready"])
+        self.assertFalse(state["checks"]["spot_permissions"])
+        self.exchange.sapiGetAccountApiRestrictions.return_value["enableWithdrawals"] = False
+        self.exchange.fetch_open_orders.return_value = [{"id": "external-order", "symbol": "BTC/USDT"}]
+        state = self.desk.snapshot(force=True)
+        self.assertFalse(state["ready"])
+        self.assertEqual(state["external_open_order_count"], 1)
+
+    def test_unrestricted_api_key_is_rejected_even_if_other_permissions_are_safe(self):
+        self.exchange.sapiGetAccountApiRestrictions.return_value["ipRestrict"] = False
+        state = self.desk.snapshot(force=True)
+        self.assertFalse(state["ready"])
+        self.assertFalse(state["checks"]["spot_permissions"])
+
+    def test_confirmed_protective_stop_can_be_canceled_before_operator_sell(self):
+        parent_id = "lm" + "9" * 32
+        stop_id = parent_id + "s"
+        self.store.create_live_manual_order_intent(stop_id, "BTC/USDT", "sell", "0.01", {
+            "source": "manual_live", "order_kind": "PROTECTIVE_STOP",
+            "parent_client_order_id": parent_id, "stop_price": "58800",
+        })
+        self.store.update_live_manual_order(stop_id, "OPEN", exchange_order_id="stop-1")
+        self.exchange.cancel_order.return_value = {
+            "id": "stop-1", "symbol": "BTC/USDT", "side": "sell", "status": "canceled",
+            "amount": 0.01, "filled": 0,
+        }
+        result = self.desk._cancel_protective_stops(self.exchange, "BTC/USDT")
+        self.assertTrue(result["success"])
+        self.assertEqual(self.store.get_live_manual_order(stop_id)["state"], "CANCELED")
+
+    def test_daily_loss_pause_uses_persisted_equity_baseline(self):
+        today = datetime.fromtimestamp(self.now, timezone.utc).date().isoformat()
+        self.store.write_live_manual_state("daily_equity", {"date": today, "equity": "10000", "updated_at": self.now})
+        self.exchange.fetch_balance.return_value = {
+            "total": {"USDT": 9799, "BTC": 0, "ETH": 0},
+            "free": {"USDT": 9799, "BTC": 0, "ETH": 0},
+        }
+        state = self.desk.snapshot(force=True)
+        self.assertFalse(state["ready"])
+        self.assertFalse(state["checks"]["daily_loss_limit"])
+        self.assertIn("2% daily loss pause", state["message"])
+
+    def test_daily_loss_pause_blocks_buys_but_allows_operator_sell(self):
+        today = datetime.fromtimestamp(self.now, timezone.utc).date().isoformat()
+        self.store.write_live_manual_state("daily_equity", {"date": today, "equity": "10000", "updated_at": self.now})
+        self.exchange.fetch_balance.return_value = {
+            "total": {"USDT": 9000, "BTC": 0.01, "ETH": 0},
+            "free": {"USDT": 9000, "BTC": 0.01, "ETH": 0},
+        }
+        buy = self.desk.place_order(side="buy", symbol="ETH/USDT", request_id="b" * 32,
+                                    amount="100", use_stop_loss=False)
+        self.assertFalse(buy["success"])
+        self.exchange.create_market_buy_order_with_cost.assert_not_called()
+
+        self.exchange.create_market_sell_order.return_value = {
+            "id": "sell-1", "symbol": "BTC/USDT", "side": "sell", "status": "closed",
+            "amount": 0.01, "filled": 0.01, "average": 59000,
+        }
+        sell = self.desk.place_order(side="sell", symbol="BTC/USDT", request_id="c" * 32,
+                                     amount="0.01", use_stop_loss=False)
+        self.assertTrue(sell["success"])
+        self.exchange.create_market_sell_order.assert_called_once()
+
+    def test_manual_buy_is_journaled_then_sent_once_with_quote_spend(self):
+        self.exchange.create_market_buy_order_with_cost.return_value = {
+            "id": "exchange-1", "clientOrderId": "ignored", "symbol": "BTC/USDT",
+            "side": "buy", "type": "market", "status": "closed", "amount": 0.008,
+            "filled": 0.008, "average": 60000, "cost": 480,
+        }
+        request_id = "a" * 32
+        result = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id=request_id,
+                                       amount="500", use_stop_loss=False)
+        self.assertTrue(result["success"])
+        self.exchange.create_market_buy_order_with_cost.assert_called_once()
+        self.assertEqual(self.exchange.create_market_buy_order_with_cost.call_args.args[:2], ("BTC/USDT", 500.0))
+        intent = self.store.get_live_manual_order("lm" + request_id)
+        self.assertEqual(intent["state"], "FILLED")
+        self.assertEqual(intent["request_json"]["source"], "manual_live")
+        again = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id=request_id,
+                                      amount="500", use_stop_loss=False)
+        self.assertIn("already recorded", again["message"])
+        self.exchange.create_market_buy_order_with_cost.assert_called_once()
+
+    def test_order_over_cap_and_invalid_market_are_rejected_without_submission(self):
+        too_large = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id="b"*32,
+                                          amount="500.01", use_stop_loss=False)
+        self.assertFalse(too_large["success"])
+        invalid = self.desk.place_order(side="buy", symbol="BNB/USDT", request_id="c"*32,
+                                        amount="50", use_stop_loss=False)
+        self.assertFalse(invalid["success"])
+        self.exchange.create_market_buy_order_with_cost.assert_not_called()
+
+    def test_ambiguous_buy_is_marked_unknown_and_never_resent(self):
+        self.exchange.create_market_buy_order_with_cost.side_effect = ccxt.RequestTimeout("timeout")
+        request_id = "d" * 32
+        first = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id=request_id,
+                                      amount="100", use_stop_loss=False)
+        self.assertEqual(first["state"], "UNKNOWN")
+        self.assertEqual(self.store.get_live_manual_order("lm"+request_id)["state"], "UNKNOWN")
+        second = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id="e"*32,
+                                       amount="100", use_stop_loss=False)
+        self.assertFalse(second["success"])
+        self.assertEqual(self.exchange.create_market_buy_order_with_cost.call_count, 1)
+
+    def test_manual_stop_is_sent_as_separate_exchange_native_order(self):
+        self.exchange.fetch_balance.side_effect = [
+            {"total": {"USDT": 10000, "BTC": 0, "ETH": 0}, "free": {"USDT": 10000, "BTC": 0, "ETH": 0}},
+            {"total": {"USDT": 10000, "BTC": 0, "ETH": 0}, "free": {"USDT": 10000, "BTC": 0, "ETH": 0}},
+            {"total": {"USDT": 9500, "BTC": 0.008, "ETH": 0}, "free": {"USDT": 9500, "BTC": 0.008, "ETH": 0}},
+        ]
+        self.exchange.create_market_buy_order_with_cost.return_value = {
+            "id": "exchange-2", "symbol": "BTC/USDT", "side": "buy", "status": "closed",
+            "amount": 0.008, "filled": 0.008, "average": 60000, "cost": 480,
+        }
+        self.exchange.create_order.return_value = {
+            "id": "stop-2", "symbol": "BTC/USDT", "side": "sell", "status": "open",
+            "amount": 0.008, "filled": 0, "price": None,
+        }
+        result = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id="f"*32,
+                                       amount="500", use_stop_loss=True)
+        self.assertTrue(result["success"])
+        self.exchange.create_order.assert_called_once()
+        self.assertEqual(self.exchange.create_order.call_args.args[1:3], ("market", "sell"))
+        self.assertEqual(self.exchange.create_order.call_args.args[5]["stopLossPrice"], "58800.00")
+        stop = self.store.get_live_manual_order("lm"+"f"*32+"s")
+        self.assertEqual(stop["state"], "OPEN")
 
 
 class TestDashboardApiAndSecurity(unittest.TestCase):
@@ -6276,7 +6468,7 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
 
         paths = (
             "/live", "/live/trade-desk", "/live/positions", "/live/orders", "/live/activity",
-            "/live/account", "/api/live/status", "/api/live/orders",
+            "/live/account", "/api/live/status", "/api/live/orders", "/api/live/positions", "/api/live/activity",
         )
         with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
             for path in paths:
@@ -6303,6 +6495,8 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertNotIn("Bot workspace", response.text)
         self.assertNotIn('href="/positions"', response.text)
         self.assertNotIn('href="/strategy"', response.text)
+        self.assertIn("input.disabled=!canSubmit", response.text)
+        self.assertIn("$('live-use-stop').disabled=side!=='buy'", response.text)
         account_request = type("Request", (dict,), {"match_info": {"view": "account"}})(csp_nonce="test-nonce")
         account_response = _run_immediate_async_handler(self.dashboard.handle_live_workspace(account_request))
         self.assertEqual(account_response.status, 200)
@@ -6314,16 +6508,30 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             pass
 
         request = Request()
-        self.dashboard.bot.exchange.fetch_balance_snapshot = Mock(side_effect=AssertionError("private account API used"))
-        self.dashboard.bot.exchange.create_order = Mock(side_effect=AssertionError("order API used"))
-        with patch.dict(os.environ, {"LIVE_API_KEY": "private-key-value", "LIVE_API_SECRET": "private-secret-value"}, clear=False):
-            response = _run_immediate_async_handler(self.dashboard.handle_live_status(request))
+        self.dashboard.bot.exchange.fetch_balance_snapshot = Mock(side_effect=AssertionError("bot account API used"))
+        self.dashboard.bot.exchange.create_order = Mock(side_effect=AssertionError("bot order API used"))
+        self.dashboard.live_manual.snapshot = Mock(return_value={
+            "connected": False, "ready": False, "credentials_configured": True,
+            "message": "Account check failed; no live order is available.",
+        })
+        class InlineLoop:
+            def run_in_executor(self, _executor, fn, *args):
+                class Completed:
+                    def __await__(self_inner):
+                        async def result():
+                            return fn(*args)
+                        return result().__await__()
+                return Completed()
+        with patch("dashboard.asyncio.get_running_loop", return_value=InlineLoop()):
+            with patch.dict(os.environ, {"LIVE_API_KEY": "private-key-value", "LIVE_API_SECRET": "private-secret-value"}, clear=False):
+                response = _run_immediate_async_handler(self.dashboard.handle_live_status(request))
         payload = json.loads(response.text)
         self.assertFalse(payload["live_account_connected"])
         self.assertFalse(payload["live_order_submission_enabled"])
         self.assertFalse(payload["live_execution_configured"])
         self.assertTrue(payload["credentials_configured"])
-        self.assertFalse(payload["account_check_available"])
+        self.assertTrue(payload["account_check_available"])
+        self.dashboard.live_manual.snapshot.assert_called_once()
         self.assertNotIn("private-key-value", response.text)
         self.assertNotIn("private-secret-value", response.text)
         self.dashboard.bot.exchange.fetch_balance_snapshot.assert_not_called()
@@ -6332,12 +6540,12 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
     def test_forged_live_order_request_is_rejected_without_exchange_call(self):
         request = make_mocked_request(
             "POST", "/api/live/orders",
-            headers={"Host": "localhost:8080", "Origin": "http://localhost:8080"},
+            headers={"Host": "localhost:8080", "Origin": "http://attacker.invalid"},
         )
         self.dashboard.bot.exchange.create_order = Mock(side_effect=AssertionError("order API used"))
-        response = _run_immediate_async_handler(self.dashboard.handle_live_order_disabled(request))
+        response = _run_immediate_async_handler(self.dashboard.handle_live_manual_order(request))
         payload = json.loads(response.text)
-        self.assertEqual(response.status, 423)
+        self.assertEqual(response.status, 403)
         self.assertFalse(payload["success"])
         self.assertIn("No order was sent", payload["message"])
         self.dashboard.bot.exchange.create_order.assert_not_called()
