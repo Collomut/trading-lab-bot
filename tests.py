@@ -76,6 +76,7 @@ from dashboard import (
 from exchange import (
     AccountAccessError,
     ExchangeConnector,
+    PostOnlyOrderRejected,
     account_access_message,
     extract_ccxt_response_metadata,
     filter_closed_ohlcv,
@@ -2141,6 +2142,30 @@ class TestExchangeConnectorAndSecurity(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Client order status is unavailable"):
             connector.fetch_order_by_client_id("cb-unknown", "SOL/USDT")
 
+    def test_binance_confirmed_post_only_rejection_is_typed_no_fill(self):
+        connector = object.__new__(ExchangeConnector)
+        connector.config = SimpleNamespace(name="binance", paper_trading=False)
+        connector._lock_obj = threading.RLock()
+        connector.exchange = Mock()
+        connector.exchange.create_order.side_effect = ccxt.InvalidOrder(
+            'binance {"code":-2010,"msg":"Order would immediately match and take."}'
+        )
+
+        with self.assertRaisesRegex(PostOnlyOrderRejected, "would immediately take liquidity"):
+            connector.place_post_only_limit_buy("SOL/USDT", "1", "67.80", "manual-1")
+
+    def test_other_post_only_errors_remain_unknown(self):
+        connector = object.__new__(ExchangeConnector)
+        connector.config = SimpleNamespace(name="binance", paper_trading=False)
+        connector._lock_obj = threading.RLock()
+        connector.exchange = Mock()
+        connector.exchange.create_order.side_effect = ccxt.NetworkError(
+            'binance {"code":-1007,"msg":"Timeout waiting for response from backend server."}'
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "did not confirm post-only buy outcome"):
+            connector.place_post_only_limit_buy("SOL/USDT", "1", "67.80", "manual-2")
+
     @patch("exchange.ccxt.binance")
     def test_live_exchange_initialization_is_refused(self, binance_factory):
         config = ExchangeConfig(
@@ -3518,6 +3543,46 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         self.assertNotEqual(sent_ids[0], sent_ids[1])
         bot.exchange.cancel_order.assert_called_once_with("a", "BTC/USDT")
         bot.exchange.fetch_order.assert_called_once_with("a", "BTC/USDT")
+
+    def test_manual_post_only_chase_requotes_definite_binance_rejection(self):
+        bot = object.__new__(TradingBot)
+        bot.config = SimpleNamespace(max_slippage_bps=30)
+        bot.exchange = Mock()
+        bot.exchange.get_order_book.return_value = {"bids": [[100.0, 10.0]]}
+        bot.exchange.place_post_only_limit_buy.side_effect = [
+            PostOnlyOrderRejected("Binance rejected this post-only order because it would immediately take liquidity"),
+            {"id": "accepted", "status": "closed", "filled": 0.01, "average": 100.0},
+        ]
+        bot.risk_manager = Mock()
+        bot.risk_manager.store = Mock()
+
+        order, client_id = bot._post_only_limit_chase_buy(
+            "SOL/USDT", "0.01", "dashboard-manual-buy-1", max_requotes=2
+        )
+
+        self.assertEqual(order["id"], "accepted")
+        sent_ids = [call.args[3] for call in bot.exchange.place_post_only_limit_buy.call_args_list]
+        self.assertEqual(sent_ids, [client_id, f"{client_id}1"])
+        bot.risk_manager.store.append_event.assert_called_once_with(
+            "manual_post_only_rejected",
+            {"symbol": "SOL/USDT", "attempt": 1, "reason": "would_take_liquidity"},
+        )
+
+    def test_bot_post_only_rejection_keeps_existing_fail_closed_behavior(self):
+        bot = object.__new__(TradingBot)
+        bot.config = SimpleNamespace(max_slippage_bps=30)
+        bot.exchange = Mock()
+        bot.exchange.get_order_book.return_value = {"bids": [[100.0, 10.0]]}
+        bot.exchange.place_post_only_limit_buy.side_effect = PostOnlyOrderRejected("confirmed reject")
+        bot.exchange.fetch_order_by_client_id.return_value = None
+        bot.risk_manager = Mock()
+        bot.risk_manager.store = Mock()
+        bot.risk_manager.store.get_order.return_value = {"state": "SUBMITTED"}
+
+        with self.assertRaisesRegex(RuntimeError, "outcome remains unknown"):
+            bot._post_only_limit_chase_buy("SOL/USDT", "0.01", "bot-candle-1", max_requotes=2)
+
+        bot.exchange.place_post_only_limit_buy.assert_called_once()
 
     def test_post_only_chase_requotes_only_after_confirmed_zero_fill_cancel(self):
         bot = object.__new__(TradingBot)

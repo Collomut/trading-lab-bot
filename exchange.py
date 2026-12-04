@@ -25,6 +25,24 @@ class AccountAccessError(RuntimeError):
     """Safe, actionable account-access failure without echoing credentials."""
 
 
+class PostOnlyOrderRejected(RuntimeError):
+    """Binance confirmed that a post-only order was rejected before acceptance."""
+
+
+def _is_binance_spot_post_only_rejection(exc: Exception) -> bool:
+    """Recognize only Binance Spot's definite LIMIT_MAKER no-fill response."""
+    try:
+        match = re.search(r"\{.*\}", str(exc), flags=re.DOTALL)
+        payload = json.loads(match.group(0)) if match else None
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    return (
+        isinstance(payload, dict)
+        and str(payload.get("code")) in {"-1010", "-2010"}
+        and payload.get("msg") == "Order would immediately match and take."
+    )
+
+
 def extract_ccxt_response_metadata(exchange_obj, exc: Exception | None = None) -> tuple[dict | str | None, int | None]:
     """Safely extract response body and numeric HTTP status code from a CCXT exchange object and exception."""
     body = None
@@ -937,9 +955,22 @@ class ExchangeConnector:
                 logger.error("Insufficient funds for post-only buy on %s (%s)", symbol, type(e).__name__)
                 return None
             except ccxt.BaseError as e:
-                # A post-only rejection or timeout is expected when the book moves
-                # away; propagate so the chase loop can re-quote or abort.
-                logger.error("Post-only buy outcome is unknown for %s; manual reconciliation required", symbol)
+                # Binance Spot confirms this exact matching-engine response is
+                # a rejected LIMIT_MAKER order, so it cannot have filled. Keep
+                # this classification narrow: timeouts and other API errors
+                # still have an unknown outcome and must reconcile fail-closed.
+                if (getattr(getattr(self, "config", None), "name", "").strip().lower() == "binance"
+                        and _is_binance_spot_post_only_rejection(e)):
+                    logger.info("Binance rejected post-only buy for %s because it would take liquidity", symbol)
+                    raise PostOnlyOrderRejected(
+                        "Binance rejected this post-only order because it would immediately take liquidity"
+                    ) from e
+                # Any other response (especially timeout / network errors) may
+                # have reached matching and must remain unknown until reconciled.
+                logger.error(
+                    "Post-only buy outcome is unknown for %s (%s); manual reconciliation required",
+                    symbol, type(e).__name__,
+                )
                 raise RuntimeError("Exchange did not confirm post-only buy outcome") from e
 
     def place_post_only_limit_sell(self, symbol: str, amount, price, client_order_id: str | None = None) -> dict | None:

@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config import BotConfig
-from exchange import AccountAccessError, ExchangeConnector
+from exchange import AccountAccessError, ExchangeConnector, PostOnlyOrderRejected
 from strategies import (
     DowntrendRsiRecoveryTestnetStrategy, MacroTrendPullbackStrategy, get_strategy, ohlcv_to_dataframe,
     Signal, TradeSignal,
@@ -883,6 +883,8 @@ class TradingBot:
         self.risk_manager.store.update_order(client_id, "SUBMITTED")
         last_attempt_client_id = client_id
         slippage_cap_bps = float(getattr(self.config, "max_slippage_bps", 30) or 30)
+        manual_operator_entry = str(decision_key).startswith("dashboard-manual-")
+        confirmed_post_only_rejections = 0
         try:
             book = self.exchange.get_order_book(symbol)
             if not book or not book.get("bids"):
@@ -911,7 +913,28 @@ class TradingBot:
                 # for the intent journal, but send a distinct id each re-quote.
                 attempt_client_id = client_id if attempt == 0 else f"{client_id}{attempt}"
                 last_attempt_client_id = attempt_client_id
-                order = self.exchange.place_post_only_limit_buy(symbol, format(amount_decimal, "f"), format(best_bid, "f"), attempt_client_id)
+                try:
+                    order = self.exchange.place_post_only_limit_buy(
+                        symbol, format(amount_decimal, "f"), format(best_bid, "f"), attempt_client_id
+                    )
+                except PostOnlyOrderRejected as exc:
+                    # Manual Trade Desk can safely re-quote only this explicit
+                    # Binance no-order response. Automated strategy behavior is
+                    # unchanged and all ambiguous outcomes remain fail-closed.
+                    if not manual_operator_entry:
+                        raise
+                    confirmed_post_only_rejections += 1
+                    self.risk_manager.store.append_event("manual_post_only_rejected", {
+                        "symbol": symbol,
+                        "attempt": attempt + 1,
+                        "reason": "would_take_liquidity",
+                    })
+                    logger.info(
+                        "Manual post-only quote %s/%s for %s was definitely rejected; re-quoting",
+                        attempt + 1, max(1, max_requotes), symbol,
+                    )
+                    order = None
+                    continue
                 if not order:
                     self.risk_manager.store.update_order(client_id, "REJECTED", response={"result": "post_only_rejected_without_order"})
                     self.risk_manager.store.mark_order_applied(client_id)
@@ -961,7 +984,10 @@ class TradingBot:
                     # let the normal position/risk path manage only that quantity.
                     break
             if not order:
-                self.risk_manager.store.update_order(client_id, "REJECTED", response={"result": "chase_ended_without_order"})
+                self.risk_manager.store.update_order(
+                    client_id, "REJECTED",
+                    response={"result": "post_only_rejected_no_fill" if confirmed_post_only_rejections else "chase_ended_without_order"},
+                )
                 self.risk_manager.store.mark_order_applied(client_id)
                 return None, client_id
             raw_status = str(order.get("status", "")).lower()
