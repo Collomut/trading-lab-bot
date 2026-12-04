@@ -6609,7 +6609,18 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         now = 1_800_000_000
         session_id = _issue_dashboard_session("viewer", now=now)
         self.assertEqual(_dashboard_session_role(session_id, now=now), "viewer")
-        self.assertIsNone(_dashboard_session_role(session_id, now=now + 30 * 60))
+        # Authenticated activity renews the 30-minute idle timeout.
+        self.assertEqual(_dashboard_session_role(session_id, now=now + 29 * 60), "viewer")
+        self.assertEqual(_dashboard_session_role(session_id, now=now + 58 * 60), "viewer")
+        self.assertIsNone(_dashboard_session_role(session_id, now=now + 88 * 60))
+
+        # Renewal cannot carry a session beyond its 12-hour absolute lifetime.
+        session_id = _issue_dashboard_session("operator", now=now)
+        for offset in range(29 * 60, 12 * 60 * 60, 29 * 60):
+            self.assertEqual(_dashboard_session_role(session_id, now=now + offset), "operator")
+        self.assertEqual(_dashboard_session_role(session_id, now=now + 12 * 60 * 60 - 1), "operator")
+        self.assertIsNone(_dashboard_session_role(session_id, now=now + 12 * 60 * 60))
+
         session_id = _issue_dashboard_session("operator", now=now)
         _revoke_dashboard_session(session_id)
         self.assertIsNone(_dashboard_session_role(session_id, now=now + 1))

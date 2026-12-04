@@ -38,7 +38,8 @@ _LOGIN_MAX_FAILURES = 5
 _SESSION_COOKIE = "dashboard_session"
 _SECURE_SESSION_COOKIE = "__Host-dashboard_session"
 _SESSION_TTL_SECONDS = 30 * 60
-_DASHBOARD_SESSIONS: dict[str, tuple[str, int]] = {}
+_SESSION_ABSOLUTE_TTL_SECONDS = 12 * 60 * 60
+_DASHBOARD_SESSIONS: dict[str, tuple[str, int, int]] = {}
 
 
 LOGIN_HTML = """<!doctype html>
@@ -114,15 +115,19 @@ def _issue_dashboard_session(role: str, *, now: int | None = None) -> str:
     if role not in {"operator", "viewer"}:
         raise ValueError("Unsupported dashboard role")
     current = int(time.time()) if now is None else int(now)
-    for old_id, (_, expiry) in list(_DASHBOARD_SESSIONS.items()):
-        if expiry <= current:
+    for old_id, (_, idle_expiry, absolute_expiry) in list(_DASHBOARD_SESSIONS.items()):
+        if idle_expiry <= current or absolute_expiry <= current:
             _DASHBOARD_SESSIONS.pop(old_id, None)
     # One deployment replica is configured. Keeping only a bounded number of
     # short sessions prevents accidental memory growth and fails closed.
     if len(_DASHBOARD_SESSIONS) >= 10_000:
         raise ValueError("Dashboard session capacity reached")
     session_id = secrets.token_urlsafe(32)
-    _DASHBOARD_SESSIONS[_session_digest(session_id)] = (role, current + _SESSION_TTL_SECONDS)
+    _DASHBOARD_SESSIONS[_session_digest(session_id)] = (
+        role,
+        current + _SESSION_TTL_SECONDS,
+        current + _SESSION_ABSOLUTE_TTL_SECONDS,
+    )
     return session_id
 
 
@@ -133,10 +138,18 @@ def _dashboard_session_role(cookie_value: str, *, now: int | None = None) -> str
     entry = _DASHBOARD_SESSIONS.get(_session_digest(cookie_value))
     if entry is None:
         return None
-    role, expires = entry
-    if expires <= current:
+    role, idle_expires, absolute_expires = entry
+    if idle_expires <= current or absolute_expires <= current:
         _DASHBOARD_SESSIONS.pop(_session_digest(cookie_value), None)
         return None
+    # Keep actively used dashboards signed in, while bounding a stolen cookie's
+    # lifetime even if requests continue. The browser cookie itself remains
+    # session-only and is discarded when the browser session ends.
+    _DASHBOARD_SESSIONS[_session_digest(cookie_value)] = (
+        role,
+        min(current + _SESSION_TTL_SECONDS, absolute_expires),
+        absolute_expires,
+    )
     return role if role in {"operator", "viewer"} else None
 
 
