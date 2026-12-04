@@ -48,11 +48,13 @@ LOGIN_HTML = """<!doctype html>
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Operator Login · Trading Lab</title>
   <link rel="stylesheet" href="/assets/app.css?v=m8">
+  <script src="/assets/app.js?v=m8" defer></script>
 </head>
 <body>
 <nav>
   <div class="nav-inner">
     <span class="brand">TRADING LAB</span>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode"><span aria-hidden="true">◐</span><span data-theme-label>Dark mode</span></button>
   </div>
 </nav>
 <main class="container" style="max-width: 480px; margin-top: 40px;">
