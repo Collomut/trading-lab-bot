@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Analytics · Trading Lab</title>
+  <link rel="stylesheet" href="/assets/app.css?v=m13">
+  <script src="/assets/app.js?v=m13" defer></script>
+</head>
+<body>
+<nav><div class="nav-inner">
+  <a class="brand" href="/">TRADING LAB</a>
+  <div class="nav-links">
+    <a class="nav-link" href="/">Overview</a><a class="nav-link" href="/trade-desk">Trade desk</a>
+    <a class="nav-link" href="/positions">Positions</a><a class="nav-link" href="/history">Trades</a>
+    <a class="nav-link" href="/analytics" aria-current="page">Analytics</a>
+    <a class="nav-link" href="/strategy">Strategy</a><a class="nav-link" href="/experiments">Experiments</a>
+    <a class="nav-link" href="/logs">Logs</a><a class="nav-link" href="/terms">Glossary</a>
+  </div>
+  <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode"><span aria-hidden="true">◐</span><span data-theme-label>Dark mode</span></button>
+</div></nav>
+<main class="container">
+  <header class="page-head">
+    <div><div class="eyebrow">Account performance</div><h1>Analytics</h1><p class="intro">Closed results and tracked capital, in one view.</p></div>
+    <div class="status"><span id="analytics-dot" class="dot"></span><span id="analytics-state" data-skeleton aria-busy="true">Loading…</span></div>
+  </header>
+
+  <div class="grid analytics-metrics">
+    <section class="card metric-card"><div class="metric-label">Net closed P&amp;L</div><div class="metric" id="a-net" data-skeleton aria-busy="true">—</div><div class="metric-label">Reconciled results after recorded fees</div></section>
+    <section class="card metric-card"><div class="metric-label">Win rate</div><div class="metric" id="a-win-rate" data-skeleton aria-busy="true">—</div><div class="metric-label" id="a-win-count">Closed trades only</div></section>
+    <section class="card metric-card"><div class="metric-label">Profit factor</div><div class="metric" id="a-factor" data-skeleton aria-busy="true">—</div><div class="metric-label">Net gains ÷ net losses</div></section>
+    <section class="card metric-card"><div class="metric-label">Recorded fees</div><div class="metric" id="a-fees" data-skeleton aria-busy="true">—</div><div class="metric-label">For reconciled closes</div></section>
+    <section class="card metric-card"><div class="metric-label">Average net per close</div><div class="metric" id="a-average" data-skeleton aria-busy="true">—</div><div class="metric-label">Net closed P&amp;L ÷ closed trades</div></section>
+    <section class="card metric-card"><div class="metric-label">Open P&amp;L estimate</div><div class="metric" id="a-open" data-skeleton aria-busy="true">—</div><div class="metric-label">Floating estimate, not realized</div></section>
+  </div>
+
+  <section id="analytics-review" class="notice" hidden></section>
+
+  <section class="card analytics-section">
+    <div class="analytics-heading">
+      <div><h2>Closed-trade growth</h2><p class="help">Cumulative net P&amp;L from reconciled closed trades. Open positions are excluded.</p></div>
+      <label class="analytics-range-label" for="analytics-range">Period
+        <select id="analytics-range" class="analytics-range"><option value="all">All history</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option></select>
+      </label>
+    </div>
+    <div class="analytics-chart" id="closed-chart-wrap"><svg id="closed-chart" viewBox="0 0 900 300" role="img" aria-label="Cumulative net profit and loss from closed trades"></svg><div class="analytics-empty" id="closed-empty" hidden>No reconciled closed trades in this period.</div></div>
+    <div class="analytics-chart-legend"><span><i class="legend-line"></i>Cumulative net P&amp;L</span><span id="chart-period-label">All history</span></div>
+  </section>
+
+  <section class="card analytics-section">
+    <div class="analytics-heading"><div><h2>Tracked account value</h2><p class="help">Hourly checks of USDT cash plus bot-tracked open positions.</p></div><div class="analytics-current"><span class="metric-label">Latest</span><strong id="a-tracked-value">—</strong></div></div>
+    <div class="analytics-chart" id="account-chart-wrap"><svg id="account-chart" viewBox="0 0 900 260" role="img" aria-label="Historical bot-tracked account value"></svg><div class="analytics-empty" id="account-empty">Account value history starts with this release. Older wallet snapshots were not saved.</div></div>
+    <p class="help analytics-disclosure">This is not the full wallet value. Deposits and withdrawals can change it. Other assets are not included. It is separate from closed-trade P&amp;L.</p>
+  </section>
+
+  <section class="grid two analytics-breakdowns">
+    <section class="card"><h2>By market</h2><div id="analytics-markets" class="analytics-table-wrap"><div class="empty">Loading…</div></div></section>
+    <section class="card"><h2>By strategy</h2><div id="analytics-strategies" class="analytics-table-wrap"><div class="empty">Loading…</div></div></section>
+  </section>
+
+  <section class="card analytics-section">
+    <div class="analytics-heading"><div><h2>Recent closed trades</h2><p class="help">Only reconciled trade results appear here.</p></div><a class="text-link" href="/api/trades/export.csv">Download CSV</a></div>
+    <div id="analytics-recent" class="table-wrap"><div class="empty">Loading…</div></div>
+  </section>
+
+  <footer>Profit factor, win rate, and past trade results describe this sample; they do not predict future returns. <a href="/terms#pnl">P&amp;L definitions</a></footer>
+</main>
+<script>
+const money=v=>Number.isFinite(Number(v))?'$'+Number(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}):'Unavailable';
+const pct=v=>v!=null&&Number.isFinite(Number(v))?`${Number(v).toFixed(1)}%`:'—';
+const svgNS='http://www.w3.org/2000/svg';
+function svgEl(tag,attrs={},text=''){const node=document.createElementNS(svgNS,tag);for(const [key,value] of Object.entries(attrs))node.setAttribute(key,String(value));if(text)node.textContent=text;return node}
+function finishLoading(){document.querySelectorAll('[data-skeleton]').forEach(el=>{el.removeAttribute('data-skeleton');el.setAttribute('aria-busy','false')})}
+function pointTime(row){const value=Date.parse(row.exit_time||row.recorded_at||'');return Number.isFinite(value)?value:null}
+function drawLineChart(svg,points,{valueKey,labelKey,color='#d7a83e',zeroLine=false}={}){
+  svg.replaceChildren();if(!points.length)return false;
+  const W=900,H=300,L=82,R=22,T=18,B=42,PW=W-L-R,PH=H-T-B;
+  const vals=points.map(p=>Number(p[valueKey]));let min=Math.min(...vals),max=Math.max(...vals);
+  if(zeroLine){min=Math.min(0,min);max=Math.max(0,max)}
+  if(min===max){const pad=Math.max(Math.abs(max)*.05,1);min-=pad;max+=pad}
+  const pad=(max-min)*.08;min-=pad;max+=pad;
+  const x=i=>L+(points.length===1?PW/2:i*PW/(points.length-1));
+  const y=v=>T+(max-v)*PH/(max-min);
+  for(let i=0;i<5;i++){
+    const v=max-(max-min)*i/4, yy=y(v);
+    svg.append(svgEl('line',{x1:L,y1:yy,x2:W-R,y2:yy,class:'chart-grid'}));
+    svg.append(svgEl('text',{x:L-10,y:yy+4,'text-anchor':'end',class:'chart-axis'},money(v)));
+  }
+  if(zeroLine&&min<0&&max>0)svg.append(svgEl('line',{x1:L,y1:y(0),x2:W-R,y2:y(0),class:'chart-zero'}));
+  const indices=[0,Math.floor((points.length-1)/2),points.length-1].filter((v,i,a)=>a.indexOf(v)===i);
+  indices.forEach(i=>svg.append(svgEl('text',{x:x(i),y:H-12,'text-anchor':i===0?'start':i===points.length-1?'end':'middle',class:'chart-axis'},new Date(points[i][labelKey]).toLocaleDateString(undefined,{month:'short',day:'numeric'}))));
+  const d=points.map((p,i)=>`${i?'L':'M'} ${x(i)} ${y(Number(p[valueKey]))}`).join(' ');
+  svg.append(svgEl('path',{d, class:'chart-path',stroke:color}));
+  points.forEach((p,i)=>{const c=svgEl('circle',{cx:x(i),cy:y(Number(p[valueKey])),r:points.length>90?2.2:4,class:'chart-point',fill:color});c.append(svgEl('title',{},`${new Date(p[labelKey]).toLocaleString()}: ${money(Number(p[valueKey]))}`));svg.append(c)});
+  return true;
+}
+function addTextCell(row,value,cls=''){const td=document.createElement('td');td.textContent=value;if(cls)td.className=cls;row.append(td)}
+function renderBreakdown(id,items){const host=document.getElementById(id);host.replaceChildren();const rows=Object.entries(items||{}).sort((a,b)=>Number(b[1].net_pnl)-Number(a[1].net_pnl));if(!rows.length){host.textContent='No reconciled trades yet.';return}const table=document.createElement('table'),head=table.createTHead().insertRow();['Name','Trades','Net P&L'].forEach(x=>{const th=document.createElement('th');th.textContent=x;head.append(th)});const body=table.createTBody();rows.forEach(([name,item])=>{const tr=body.insertRow();addTextCell(tr,name);addTextCell(tr,String(item.trades));addTextCell(tr,money(Number(item.net_pnl)),Number(item.net_pnl)>0?'positive':Number(item.net_pnl)<0?'negative':'')});host.append(table)}
+function renderRecent(trades){const host=document.getElementById('analytics-recent');host.replaceChildren();if(!trades.length){host.textContent='No reconciled closed trades yet.';return}const table=document.createElement('table'),head=table.createTHead().insertRow();['Closed (UTC)','Market','Net P&L','Fees'].forEach(x=>{const th=document.createElement('th');th.textContent=x;head.append(th)});const body=table.createTBody();[...trades].reverse().slice(0,10).forEach(t=>{const tr=body.insertRow();addTextCell(tr,String(t.exit_time||'—').replace('T',' ').slice(0,19));addTextCell(tr,t.symbol);addTextCell(tr,money(Number(t.net_pnl)),Number(t.net_pnl)>0?'positive':Number(t.net_pnl)<0?'negative':'');addTextCell(tr,money(Number(t.fee)))});host.append(table)}
+function filterTrades(trades){const range=document.getElementById('analytics-range').value;if(range==='all')return trades;const cutoff=Date.now()-Number(range)*86400000;return trades.filter(t=>pointTime(t)!==null&&pointTime(t)>=cutoff)}
+function render(data){
+  const summary=data.summary||{},allTrades=[...(data.closed_trades||[])],trades=allTrades.filter(t=>pointTime(t)!==null).sort((a,b)=>pointTime(a)-pointTime(b));
+  const net=Number(summary.total_pnl)||0,fees=Number(summary.total_fees)||0;
+  const netEl=document.getElementById('a-net');netEl.textContent=money(net);netEl.className='metric '+(net>0?'positive':net<0?'negative':'');
+  document.getElementById('a-win-rate').textContent=pct(summary.win_rate);
+  document.getElementById('a-win-count').textContent=`${summary.winners||0} wins · ${summary.losers||0} losses · ${summary.total_trades||0} closed`;
+  document.getElementById('a-factor').textContent=summary.profit_factor==null?'N/A':Number(summary.profit_factor).toFixed(2);
+  document.getElementById('a-fees').textContent=money(fees);
+  const average=summary.avg_net_trade,averageEl=document.getElementById('a-average');averageEl.textContent=average==null?'—':money(Number(average));averageEl.className='metric '+(average>0?'positive':average<0?'negative':'');
+  const open=data.current?.open_net_pnl_estimate,openEl=document.getElementById('a-open');openEl.textContent=open==null?'Unavailable':money(Number(open));openEl.className='metric '+(open>0?'positive':open<0?'negative':'');
+  document.getElementById('a-tracked-value').textContent=data.current?.tracked_value==null?'Unavailable':money(Number(data.current.tracked_value));
+  const pending=Number(data.incomplete_trades)||0,review=document.getElementById('analytics-review');review.hidden=pending===0;review.textContent=pending?`${pending} closed trade${pending===1?' needs':'s need'} fee or fill review and are excluded from the charts.`:'';
+  const range=document.getElementById('analytics-range').value,filtered=filterTrades(trades);let running=0;const curve=filtered.map(t=>{running+=Number(t.net_pnl);return{...t,cumulative:running}});
+  const chartPeriod=range==='all'?'All history':`${range} days`;document.getElementById('chart-period-label').textContent=chartPeriod;
+  const hasClosed=drawLineChart(document.getElementById('closed-chart'),curve,{valueKey:'cumulative',labelKey:'exit_time',color:'var(--accent)',zeroLine:true});document.getElementById('closed-empty').hidden=hasClosed;
+  const snapshots=(data.snapshots||[]).filter(s=>pointTime(s)!==null);const hasAccount=drawLineChart(document.getElementById('account-chart'),snapshots,{valueKey:'tracked_value',labelKey:'recorded_at',color:'var(--green)'});document.getElementById('account-empty').hidden=hasAccount&&snapshots.length>1;
+  if(hasAccount&&snapshots.length===1){document.getElementById('account-empty').hidden=false;document.getElementById('account-empty').textContent='First account snapshot recorded. Another hourly check will begin the growth line.'}
+  renderBreakdown('analytics-markets',data.by_market);renderBreakdown('analytics-strategies',data.by_strategy);renderRecent(allTrades);
+  document.getElementById('analytics-state').textContent=`Updated ${new Date(data.current?.updated_at||Date.now()).toLocaleTimeString()}`;document.getElementById('analytics-dot').className='dot ok';finishLoading();
+}
+async function refresh(){try{const response=await fetch('/api/analytics',{cache:'no-store'});if(!response.ok)throw Error(`Analytics unavailable (${response.status})`);render(await response.json())}catch(error){document.getElementById('analytics-state').textContent=error.message;document.getElementById('analytics-dot').className='dot bad';finishLoading()}}
+document.getElementById('analytics-range').addEventListener('change',refresh);
+refresh();setInterval(refresh,60000);
+</script>
+</body>
+</html>

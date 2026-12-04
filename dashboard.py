@@ -392,6 +392,8 @@ class WebDashboard:
         self.app.router.add_get('/api/live/activity', self.handle_live_activity)
         self.app.router.add_get('/positions', self.handle_positions)
         self.app.router.add_get('/history', self.handle_history)
+        self.app.router.add_get('/analytics', self.handle_analytics)
+        self.app.router.add_get('/api/analytics', self.handle_analytics_api)
         self.app.router.add_get('/logs', self.handle_logs)
         self.app.router.add_get('/strategy', self.handle_strategy)
         self.app.router.add_get('/trade-desk', self.handle_trade_desk)
@@ -431,6 +433,9 @@ class WebDashboard:
 
     async def handle_history(self, request):
         return await self._serve_page("history.html", request)
+
+    async def handle_analytics(self, request):
+        return await self._serve_page("analytics.html", request)
 
     async def handle_logs(self, request):
         return await self._serve_page("logs.html", request)
@@ -652,6 +657,13 @@ class WebDashboard:
                 '<button class="theme-toggle"',
                 1,
             )
+            if 'href="/analytics"' not in page:
+                page = page.replace(
+                    '<button class="theme-toggle"',
+                    '<a class="nav-link" href="/analytics">Analytics</a>'
+                    '<button class="theme-toggle"',
+                    1,
+                )
         if role == "viewer":
             page = page.replace("</nav>", '</nav><div class="viewer-access-banner">Viewer access</div>', 1)
         page = _nonce_html(page, request["csp_nonce"])
@@ -1247,21 +1259,18 @@ class WebDashboard:
         }
 
     async def handle_status(self, request):
-        now = time.time()
-        if self._status_cache is not None and (now - self._status_cache_time) < self._status_cache_ttl:
-            status = self._status_cache
-        else:
-            try:
-                status = await self._get_current_status()
-                self._status_cache = status
-                self._status_cache_time = now
-            except Exception as exc:
-                error_id = secrets.token_hex(4)
-                logger.exception("Dashboard status request failed [%s]", error_id)
-                return web.json_response(
-                    {"error": f"Status request failed ({type(exc).__name__}).", "error_id": error_id},
-                    status=500,
-                )
+        try:
+            status = await self._get_cached_status()
+            # Status is polled during ordinary dashboard use, so this captures
+            # account-value history even when the Analytics page is not open.
+            self._record_account_value_snapshot(status)
+        except Exception as exc:
+            error_id = secrets.token_hex(4)
+            logger.exception("Dashboard status request failed [%s]", error_id)
+            return web.json_response(
+                {"error": f"Status request failed ({type(exc).__name__}).", "error_id": error_id},
+                status=500,
+            )
         if request.get("dashboard_role") == "viewer":
             status = self._viewer_safe_status(status)
         return web.json_response(
@@ -1272,6 +1281,202 @@ class WebDashboard:
                 "Expires": "0",
             }
         )
+
+    async def _get_cached_status(self):
+        now = time.time()
+        if self._status_cache is not None and (now - self._status_cache_time) < self._status_cache_ttl:
+            status = self._status_cache
+        else:
+            status = await self._get_current_status()
+            self._status_cache = status
+            self._status_cache_time = now
+        return status
+
+    def _record_account_value_snapshot(self, status):
+        """Keep a low-frequency history of the bot-tracked Demo account value."""
+        value = status.get("net_worth") if isinstance(status, dict) else None
+        try:
+            value = float(value)
+            if not math.isfinite(value) or value < 0 or not status.get("account_available"):
+                return
+            store = self.bot.risk_manager.store
+            latest = store.list_events(limit=1, event_type="account_value_snapshot")
+            now = datetime.now(timezone.utc)
+            if latest:
+                created = latest[0].get("created_at")
+                if isinstance(created, str):
+                    parsed = datetime.fromisoformat(created.replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    age_seconds = (now - parsed.astimezone(timezone.utc)).total_seconds()
+                    if 0 <= age_seconds < 3600:
+                        return
+            store.append_event("account_value_snapshot", {
+                "tracked_value": round(value, 2),
+                "cash_usdt": self._finite_optional_number(status.get("cash_balance")),
+                "realized_pnl": self._finite_optional_number(status.get("realized_pnl")),
+                "unrealized_pnl": self._finite_optional_number(status.get("unrealized_pnl")),
+                "open_positions": status.get("positions_count", 0),
+                "environment": status.get("paper_environment", "unknown"),
+                "paper_trading": bool(status.get("paper_trading")),
+                "scope": "USDT cash plus bot-tracked open positions",
+            })
+        except Exception as exc:
+            # Analytics must never block account status or trading controls.
+            logger.warning("Could not record account value snapshot (%s)", type(exc).__name__)
+
+    @staticmethod
+    def _finite_optional_number(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if math.isfinite(number) else None
+
+    async def handle_analytics_api(self, request):
+        """Return owner-only, fee-aware closed-trade analytics and tracked-value history."""
+        try:
+            status = await self._get_cached_status()
+            self._record_account_value_snapshot(status)
+            risk = self.bot.risk_manager
+            ledger = risk.trade_ledger()
+            complete = []
+            incomplete_count = 0
+            by_market: dict[str, dict] = {}
+            by_strategy: dict[str, dict] = {}
+            for row in ledger:
+                try:
+                    pnl = float(row.get("net_pnl"))
+                    fee = float(row.get("fee"))
+                    valid = (
+                        row.get("accounting_complete") is True
+                        and math.isfinite(pnl)
+                        and math.isfinite(fee)
+                        and fee >= 0
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    valid = False
+                if not valid:
+                    incomplete_count += 1
+                    continue
+                complete.append({
+                    "symbol": str(row.get("symbol") or "Unknown")[:32],
+                    "strategy": str(row.get("strategy") or "Unknown")[:64],
+                    "exit_time": row.get("exit_time"),
+                    "net_pnl": pnl,
+                    "fee": fee,
+                })
+                for bucket, key in (
+                    (by_market, str(row.get("symbol") or "Unknown")[:32]),
+                    (by_strategy, str(row.get("strategy") or "Unknown")[:64]),
+                ):
+                    item = bucket.setdefault(key, {"trades": 0, "net_pnl": 0.0, "fees": 0.0})
+                    item["trades"] += 1
+                    item["net_pnl"] += pnl
+                    item["fees"] += fee
+
+            def rounded_breakdown(bucket):
+                return {
+                    key: {
+                        "trades": value["trades"],
+                        "net_pnl": round(value["net_pnl"], 2),
+                        "fees": round(value["fees"], 2),
+                    }
+                    for key, value in bucket.items()
+                }
+
+            snapshots = []
+            current_environment = str(status.get("paper_environment") or "unknown")
+            for event in risk.store.list_events(limit=2000, event_type="account_value_snapshot"):
+                details = event.get("details") or {}
+                if isinstance(details, str):
+                    try:
+                        details = json.loads(details)
+                    except (TypeError, ValueError):
+                        details = {}
+                if not isinstance(details, dict):
+                    continue
+                if str(details.get("environment") or "unknown") != current_environment:
+                    continue
+                if "paper_trading" in details and bool(details.get("paper_trading")) != bool(status.get("paper_trading")):
+                    continue
+                try:
+                    tracked_value = float(details.get("tracked_value"))
+                    if not math.isfinite(tracked_value) or tracked_value < 0:
+                        continue
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                snapshots.append({
+                    "recorded_at": event.get("created_at"),
+                    "tracked_value": tracked_value,
+                    "cash_usdt": details.get("cash_usdt"),
+                    "open_positions": details.get("open_positions"),
+                })
+            snapshots.sort(key=lambda item: str(item.get("recorded_at") or ""))
+
+            open_pnl_values = [
+                position.get("estimated_net_pnl")
+                for position in (status.get("positions") or {}).values()
+            ]
+            try:
+                parsed_open_pnl = [float(value) for value in open_pnl_values]
+                open_pnl_valid = all(math.isfinite(value) for value in parsed_open_pnl)
+            except (TypeError, ValueError, OverflowError):
+                parsed_open_pnl, open_pnl_valid = [], False
+            open_pnl = (
+                round(sum(parsed_open_pnl), 2)
+                if open_pnl_valid and len(parsed_open_pnl) == len(open_pnl_values)
+                else None
+            )
+            # Calculate every displayed metric from the exact same allowlisted
+            # ledger rows used by the chart. This prevents malformed accounting
+            # rows from leaking into headline totals through another summary path.
+            pnls = [trade["net_pnl"] for trade in complete]
+            winners = [pnl for pnl in pnls if pnl > 0]
+            losers = [pnl for pnl in pnls if pnl <= 0]
+            gross_profit = sum(winners)
+            gross_loss = -sum(losers)
+            summary = {
+                "total_trades": len(complete),
+                "incomplete_trades": incomplete_count,
+                "winners": len(winners),
+                "losers": len(losers),
+                "win_rate": round(len(winners) / len(complete) * 100, 1) if complete else None,
+                "total_pnl": round(sum(pnls), 2),
+                "total_fees": round(sum(trade["fee"] for trade in complete), 2),
+                "avg_net_trade": round(sum(pnls) / len(pnls), 2) if pnls else None,
+                "avg_win": round(gross_profit / len(winners), 2) if winners else 0.0,
+                "avg_loss": round(sum(losers) / len(losers), 2) if losers else 0.0,
+                "gross_profit": round(gross_profit, 2),
+                "gross_loss": round(gross_loss, 2),
+                "profit_factor": round(gross_profit / gross_loss, 2) if gross_loss > 0 else None,
+                "best_trade": round(max(pnls), 2) if pnls else None,
+                "worst_trade": round(min(pnls), 2) if pnls else None,
+            }
+            return web.json_response({
+                "summary": summary,
+                "closed_trades": complete,
+                "incomplete_trades": incomplete_count,
+                "snapshots": snapshots,
+                "by_market": rounded_breakdown(by_market),
+                "by_strategy": rounded_breakdown(by_strategy),
+                "current": {
+                    "tracked_value": status.get("net_worth") if status.get("account_available") else None,
+                    "cash_usdt": status.get("cash_balance") if status.get("account_available") else None,
+                    "open_net_pnl_estimate": open_pnl,
+                    "account_available": bool(status.get("account_available")),
+                    "paper_environment": status.get("paper_environment"),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                },
+            }, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            error_id = secrets.token_hex(4)
+            logger.exception("Analytics request failed [%s]", error_id)
+            return web.json_response(
+                {"error": f"Analytics could not be loaded ({type(exc).__name__}).", "error_id": error_id},
+                status=503,
+                headers={"Cache-Control": "no-store"},
+            )
 
     @staticmethod
     def _viewer_safe_status(status):

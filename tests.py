@@ -6664,6 +6664,13 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             response = _run_immediate_async_handler(dashboard_auth(experiments, endpoint))
             self.assertEqual(response.status, 403)
 
+            for path in ("/analytics", "/api/analytics"):
+                private_analytics = make_mocked_request(
+                    "GET", path, headers={"Cookie": f"dashboard_session={session_id}"}
+                )
+                response = _run_immediate_async_handler(dashboard_auth(private_analytics, endpoint))
+                self.assertEqual(response.status, 403, path)
+
             mutation = make_mocked_request("POST", "/api/manual-demo-buy", headers={"Cookie": f"dashboard_session={session_id}"})
             response = _run_immediate_async_handler(dashboard_auth(mutation, endpoint))
             self.assertEqual(response.status, 403)
@@ -6779,7 +6786,87 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             )
             viewer = _run_immediate_async_handler(dashboard_auth(viewer_request, self.dashboard.handle_index))
         self.assertIn('href="/live" data-live-switch', owner.text)
+        self.assertIn('href="/analytics"', owner.text)
         self.assertNotIn('href="/live"', viewer.text)
+        self.assertNotIn('href="/analytics"', viewer.text)
+
+    def test_analytics_api_counts_only_reconciled_trades_and_returns_breakdowns(self):
+        class SnapshotStore:
+            def __init__(self):
+                self.events = []
+
+            def list_events(self, limit=100, event_type=None):
+                return [event for event in reversed(self.events) if event["event_type"] == event_type][:limit]
+
+            def append_event(self, event_type, details):
+                self.events.append({
+                    "event_type": event_type,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "details": details,
+                })
+
+        store = SnapshotStore()
+        risk = SimpleNamespace(
+            store=store,
+            trade_ledger=Mock(return_value=[
+                {"symbol": "BTC/USDT", "strategy": "trend", "exit_time": "2026-12-01T12:00:00+00:00",
+                 "net_pnl": 12.5, "fee": 1.0, "accounting_complete": True, "order_id": "private-id"},
+                {"symbol": "DOGE/USDT", "strategy": "trend", "exit_time": "2026-12-02T12:00:00+00:00",
+                 "net_pnl": None, "fee": None, "accounting_complete": False},
+                {"symbol": "ETH/USDT", "strategy": "bad", "net_pnl": 4.0, "fee": -1.0,
+                 "accounting_complete": True},
+            ]),
+            get_performance_summary=Mock(return_value={
+                "total_trades": 1, "incomplete_trades": 2, "winners": 1, "losers": 0,
+                "win_rate": 100.0, "total_pnl": 12.5, "total_fees": 1.0,
+                "profit_factor": None,
+            }),
+        )
+        self.dashboard.bot.risk_manager = risk
+
+        async def cached_status():
+            return {
+                "net_worth": 5100.0, "cash_balance": 5000.0, "account_available": True,
+                "paper_environment": "demo",
+                "positions": {"BTC/USDT": {"estimated_net_pnl": 2.25}},
+            }
+
+        with patch.object(self.dashboard, "_get_cached_status", new=cached_status):
+            response = _run_immediate_async_handler(self.dashboard.handle_analytics_api(SimpleNamespace()))
+
+        self.assertEqual(response.status, 200)
+        payload = json.loads(response.text)
+        self.assertEqual(payload["incomplete_trades"], 2)
+        self.assertEqual(payload["summary"]["total_trades"], 1)
+        self.assertEqual(payload["summary"]["total_pnl"], 12.5)
+        self.assertEqual(payload["summary"]["total_fees"], 1.0)
+        self.assertEqual(len(payload["closed_trades"]), 1)
+        self.assertEqual(payload["closed_trades"][0]["net_pnl"], 12.5)
+        self.assertNotIn("order_id", payload["closed_trades"][0])
+        self.assertEqual(payload["by_market"]["BTC/USDT"]["net_pnl"], 12.5)
+        self.assertEqual(payload["by_strategy"]["trend"]["trades"], 1)
+        self.assertEqual(payload["current"]["open_net_pnl_estimate"], 2.25)
+        self.assertEqual(len(payload["snapshots"]), 1)
+        self.assertEqual(payload["snapshots"][0]["tracked_value"], 5100.0)
+
+    def test_account_value_snapshots_are_hourly_and_fail_open(self):
+        store = Mock()
+        store.list_events.return_value = []
+        self.dashboard.bot.risk_manager.store = store
+        status = {
+            "net_worth": 5000.0, "cash_balance": 4900.0, "realized_pnl": 10.0,
+            "unrealized_pnl": 2.0, "positions_count": 1, "account_available": True,
+            "paper_environment": "demo",
+        }
+        self.dashboard._record_account_value_snapshot(status)
+        self.assertEqual(store.append_event.call_count, 1)
+        store.list_events.return_value = [{"created_at": datetime.now(timezone.utc).isoformat()}]
+        self.dashboard._record_account_value_snapshot(status)
+        self.assertEqual(store.append_event.call_count, 1)
+        store.append_event.side_effect = OSError("storage unavailable")
+        store.list_events.return_value = []
+        self.dashboard._record_account_value_snapshot(status)
+        self.assertEqual(store.append_event.call_count, 2)
 
     def test_viewer_glossary_uses_role_aware_navigation(self):
         from dashboard import dashboard_auth
