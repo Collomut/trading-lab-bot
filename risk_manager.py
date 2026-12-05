@@ -225,6 +225,7 @@ class RiskManager:
         "Existing position uses a different exit policy",
         "Demo sell reconciled",
         "Demo close reconciled",
+        "Verified Binance fee asset balance reconciled",
         "Closed-trade accounting reviewed",
         "Exchange stop filled",
         "Consecutive loss limit reached",

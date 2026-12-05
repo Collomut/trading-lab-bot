@@ -443,6 +443,44 @@ class PostgresStateStore:
                 ON CONFLICT(key) DO UPDATE SET value_json=EXCLUDED.value_json
             """, (key, encoded))
 
+    def reconcile_verified_asset_fee(self, *, asset, expected_baseline, new_baseline,
+                                     position_symbol=None, expected_position_amount=None,
+                                     updated_position=None, details):
+        """Atomically apply a fill-verified third-asset fee to baseline/position state."""
+        if not isinstance(asset, str) or not asset.isalnum() or not isinstance(details, dict):
+            raise ValueError("Invalid verified fee reconciliation")
+        with self._pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                "SELECT value_json FROM bot_private.state WHERE key='baseline_asset_balances' FOR UPDATE"
+            ).fetchone()
+            baseline = row["value_json"] if row else None
+            if not isinstance(baseline, dict) or str(baseline.get(asset)) != str(expected_baseline):
+                return False
+            baseline[asset] = str(new_baseline)
+            if position_symbol is not None:
+                if (not isinstance(updated_position, dict) or expected_position_amount is None):
+                    return False
+                position_row = conn.execute(
+                    "SELECT value_json FROM bot_private.positions WHERE symbol=%s FOR UPDATE",
+                    (position_symbol,),
+                ).fetchone()
+                position = position_row["value_json"] if position_row else None
+                if not isinstance(position, dict) or str(position.get("amount")) != str(expected_position_amount):
+                    return False
+                conn.execute(
+                    "UPDATE bot_private.positions SET value_json=%s::jsonb WHERE symbol=%s",
+                    (json.dumps(updated_position, allow_nan=False, separators=(",", ":")), position_symbol),
+                )
+            conn.execute(
+                "UPDATE bot_private.state SET value_json=%s::jsonb WHERE key='baseline_asset_balances'",
+                (json.dumps(baseline, allow_nan=False, separators=(",", ":")),),
+            )
+            conn.execute(
+                "INSERT INTO bot_private.audit_events(event_type,details_json,created_at) VALUES(%s,%s::jsonb,%s)",
+                ("verified_asset_fee_reconciled", json.dumps(details, allow_nan=False, separators=(",", ":")), self._now()),
+            )
+        return True
+
     def read_positions(self):
         with self._pool.connection() as conn:
             rows = conn.execute("SELECT symbol,value_json FROM bot_private.positions ORDER BY symbol").fetchall()

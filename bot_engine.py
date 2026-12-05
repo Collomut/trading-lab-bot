@@ -1441,6 +1441,230 @@ class TradingBot:
         except Exception:
             return False
 
+    @staticmethod
+    def _parse_utc_timestamp(value):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def _asset_baseline_cutoff(self, asset: str):
+        """Find the last durable event that set this asset's opening-balance baseline."""
+        try:
+            events = self.risk_manager.store.list_events(2000)
+        except Exception:
+            return None
+        cutoffs = []
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            details = event.get("details")
+            if not isinstance(details, dict):
+                continue
+            kind = event.get("event_type")
+            relevant = False
+            if kind in {
+                "external_close_reconciled", "sell_dust_reconciled", "protective_stop_filled",
+                "protective_stop_balance_rebased_after_review", "dust_balance_rebased",
+                "verified_asset_fee_reconciled",
+            }:
+                symbol = str(details.get("symbol") or "")
+                relevant = symbol.split("/", 1)[0] == asset
+                relevant = relevant or (kind == "verified_asset_fee_reconciled" and details.get("asset") == asset)
+            elif kind == "demo_account_reset_balance_baselined":
+                new_baseline = details.get("new_baseline")
+                relevant = isinstance(new_baseline, dict) and asset in new_baseline
+            elif kind == "paper_environment_changed":
+                relevant = True
+            elif kind == "paper_environment_baselined":
+                relevant = details.get("existing_baseline") is False
+            if relevant:
+                timestamp = self._parse_utc_timestamp(event.get("created_at"))
+                if timestamp is not None:
+                    cutoffs.append(timestamp)
+        return max(cutoffs) if cutoffs else None
+
+    def _verified_fee_asset_deduction_since_baseline(self, asset: str):
+        """Sum third-asset commissions only when every post-baseline local fill is verified."""
+        cutoff = self._asset_baseline_cutoff(asset)
+        list_intents = getattr(self.risk_manager.store, "list_order_intents", None)
+        if cutoff is None or not callable(list_intents):
+            return None
+        try:
+            intents = list_intents(10000)
+        except Exception:
+            return None
+        deduction = Decimal("0")
+        order_ids = []
+        seen_order_ids = set()
+        for intent in intents:
+            if not isinstance(intent, dict):
+                continue
+            symbol = str(intent.get("symbol") or "")
+            base = symbol.split("/", 1)[0]
+            state = str(intent.get("state") or "").upper()
+            if (not symbol or base == asset or state not in {"FILLED", "PARTIAL_CLOSED"}):
+                continue
+            created = self._parse_utc_timestamp(intent.get("created_at"))
+            if created is None:
+                continue
+            if created <= cutoff:
+                continue
+            order_id = str(intent.get("exchange_order_id") or "")
+            if not order_id or order_id in seen_order_ids:
+                return None
+            seen_order_ids.add(order_id)
+            try:
+                order = self.exchange.fetch_order(order_id, symbol)
+                journal_filled = Decimal(str(intent.get("filled")))
+                filled = Decimal(str(order.get("filled"))) if isinstance(order, dict) else Decimal("NaN")
+                if (not isinstance(order, dict) or str(order.get("id") or "") != order_id
+                        or str(order.get("symbol") or "") != symbol
+                        or str(order.get("side") or "").lower() != str(intent.get("side") or "").lower()
+                        or str(order.get("status") or "").lower() not in {"closed", "canceled", "expired"}
+                        or not journal_filled.is_finite() or journal_filled <= 0
+                        or not filled.is_finite() or filled != journal_filled):
+                    return None
+                fills = self.exchange.fetch_order_trades(order_id, symbol)
+                if not isinstance(fills, list) or not fills:
+                    return None
+                fill_total = Decimal("0")
+                fee_total = Decimal("0")
+                seen_trade_ids = set()
+                for fill in fills:
+                    if not isinstance(fill, dict):
+                        return None
+                    if fill.get("order") is not None and str(fill.get("order")) != order_id:
+                        return None
+                    if fill.get("symbol") is not None and str(fill.get("symbol")) != symbol:
+                        return None
+                    trade_id = str(fill.get("id") or "")
+                    if trade_id and trade_id in seen_trade_ids:
+                        return None
+                    if trade_id:
+                        seen_trade_ids.add(trade_id)
+                    amount = Decimal(str(fill.get("amount")))
+                    fees = self._order_fee_entries(fill)
+                    if not amount.is_finite() or amount <= 0 or not fees:
+                        return None
+                    fill_total += amount
+                    for fee in fees:
+                        cost = Decimal(str(fee.get("cost")))
+                        currency = str(fee.get("currency") or "")
+                        if not currency or not cost.is_finite() or cost < 0:
+                            return None
+                        if currency == asset:
+                            fee_total += cost
+                tolerance = max(Decimal("0.0000000001"), filled * Decimal("0.00000001"))
+                if abs(fill_total - filled) > tolerance:
+                    return None
+                deduction += fee_total
+                if fee_total > 0:
+                    order_ids.append(order_id)
+            except (InvalidOperation, TypeError, ValueError, AttributeError, ArithmeticError):
+                return None
+            except Exception as exc:
+                logger.warning("Could not verify %s fees for a saved order (%s)", asset, type(exc).__name__)
+                return None
+        return (deduction, order_ids) if deduction > 0 else None
+
+    def _reconcile_verified_fee_asset_mismatch(
+        self, asset, reported, expected, baseline, local, tolerances, open_orders,
+    ) -> tuple[bool, Decimal | None]:
+        """Apply an exactly fill-proven third-asset fee debit without hiding other balance drift."""
+        if open_orders or self.risk_manager.store.unresolved_orders():
+            return False, None
+        verified = self._verified_fee_asset_deduction_since_baseline(asset)
+        if not verified:
+            return False, None
+        fee_amount, order_ids = verified
+        shortfall = expected - reported
+        if (not shortfall.is_finite() or shortfall <= 0
+                or abs(shortfall - fee_amount) > tolerances[asset]):
+            return False, fee_amount
+        try:
+            baseline_before = Decimal(str(baseline.get(asset, "0")))
+            if not baseline_before.is_finite() or baseline_before < 0:
+                return False, fee_amount
+            from_baseline = min(baseline_before, fee_amount)
+            from_position = fee_amount - from_baseline
+            position_candidates = [
+                (symbol, position) for symbol, position in self.risk_manager.open_positions.items()
+                if symbol.split("/", 1)[0] == asset
+            ]
+            position_symbol = None
+            updated_position = None
+            expected_position_amount = None
+            if from_position > tolerances[asset]:
+                if len(position_candidates) != 1:
+                    return False, fee_amount
+                position_symbol, position = position_candidates[0]
+                if (getattr(position, "route", "") != "manual_operator"
+                        or getattr(position, "stop_order_id", "")
+                        or getattr(position, "stop_client_order_id", "")):
+                    return False, fee_amount
+                original_amount = position.amount
+                original_accounting_complete = position.accounting_complete
+                amount_before = Decimal(str(position.amount))
+                amount_after_raw = amount_before - from_position
+                if not amount_before.is_finite() or amount_after_raw <= 0:
+                    return False, fee_amount
+                amount_after = Decimal(str(self.exchange.amount_to_precision(position_symbol, amount_after_raw)))
+                if (not amount_after.is_finite() or amount_after <= 0
+                        or abs(amount_after - amount_after_raw) > tolerances[asset]):
+                    return False, fee_amount
+                position.amount = float(amount_after)
+                position.accounting_complete = False
+                updated_position = position.to_dict()
+                expected_position_amount = str(amount_before)
+            new_baseline = baseline_before - from_baseline
+            details = {
+                "asset": asset,
+                "previous_baseline": str(baseline_before),
+                "new_baseline": str(new_baseline),
+                "reported_balance": str(reported),
+                "expected_balance_before": str(expected),
+                "verified_fee_amount": str(fee_amount),
+                "baseline_fee_amount": str(from_baseline),
+                "position_fee_amount": str(from_position),
+                "position_symbol": position_symbol,
+                "order_ids": order_ids[:20],
+                "evidence": "complete Binance private fills matched saved terminal orders",
+            }
+            recorder = getattr(self.risk_manager.store, "reconcile_verified_asset_fee", None)
+            if not callable(recorder):
+                if position_symbol:
+                    position.amount = original_amount
+                    position.accounting_complete = original_accounting_complete
+                return False, fee_amount
+            applied = recorder(
+                asset=asset, expected_baseline=str(baseline_before), new_baseline=str(new_baseline),
+                position_symbol=position_symbol, expected_position_amount=expected_position_amount,
+                updated_position=updated_position, details=details,
+            )
+            if not applied:
+                if position_symbol:
+                    position.amount = original_amount
+                    position.accounting_complete = original_accounting_complete
+                return False, fee_amount
+            baseline[asset] = str(new_baseline)
+            if position_symbol:
+                logger.warning(
+                    "Verified %s commission reduced manually managed %s quantity; accounting review required",
+                    asset, position_symbol,
+                )
+            logger.warning(
+                "Reconciled %s wallet reduction against verified Binance third-asset fees; entries remain paused for review",
+                asset,
+            )
+            return True, fee_amount
+        except (InvalidOperation, TypeError, ValueError, ArithmeticError):
+            if position_symbol and "original_amount" in locals():
+                position.amount = original_amount
+                position.accounting_complete = original_accounting_complete
+            return False, fee_amount
+
     def _reconcile_terminal_no_fill_order_intents(self) -> None:
         """Resolve journaled orders only when Binance confirms every attempt ended unfilled."""
         def unresolved(detail: str) -> ValueError:
@@ -1992,6 +2216,7 @@ class TradingBot:
             # reconciliation pass. Any balance mismatch below still fails
             # closed and keeps trading halted.
             self._reconcile_terminal_filled_order_intents()
+            verified_fee_adjustment_applied = False
             symbols_by_base = {}
             for symbol, base in configured.items():
                 symbols_by_base.setdefault(base, []).append(symbol)
@@ -2003,6 +2228,16 @@ class TradingBot:
                              for symbol in base_symbols if symbol in self.risk_manager.open_positions), Decimal(0))
                 expected = Decimal(str(baseline.get(base, "0"))) + local
                 if abs(reported - expected) > tolerances[base]:
+                    fee_adjusted, verified_fee_amount = self._reconcile_verified_fee_asset_mismatch(
+                        base, reported, expected, baseline, local, tolerances, open_orders,
+                    )
+                    if fee_adjusted:
+                        verified_fee_adjustment_applied = True
+                        local = sum((Decimal(str(self.risk_manager.open_positions[symbol].amount))
+                                     for symbol in base_symbols if symbol in self.risk_manager.open_positions), Decimal(0))
+                        expected = Decimal(str(baseline.get(base, "0"))) + local
+                    if abs(reported - expected) <= tolerances[base]:
+                        continue
                     pending_stop = self._pending_unbaselined_stop_review()
                     pending_details = pending_stop.get("details", {}) if pending_stop else {}
                     pending_symbol = str(pending_details.get("symbol", ""))
@@ -2031,7 +2266,14 @@ class TradingBot:
                         and self._below_minimum_notional(symbol, excess)
                     )
                     if not may_rebaseline and not dust_auto_sweep:
-                        raise ValueError(f"balance mismatch for configured asset {base}")
+                        fee_note = (
+                            f"; verified third-asset fees={verified_fee_amount} {base} did not explain the full difference"
+                            if verified_fee_amount is not None else ""
+                        )
+                        raise ValueError(
+                            f"balance mismatch for configured asset {base}: reported={reported}; "
+                            f"expected={expected}; difference={reported - expected}{fee_note}"
+                        )
                     symbol = pending_symbol if may_rebaseline else base_symbols[0]
                     previous = str(baseline.get(base, "0"))
                     baseline = dict(baseline)
@@ -2062,6 +2304,11 @@ class TradingBot:
             self._last_reconciliation_ok = True
             self._last_reconciliation_alert_signature = None
             self.risk_manager.resume_after_reconciliation()
+            if verified_fee_adjustment_applied:
+                self.risk_manager.set_exit_only()
+                self.risk_manager.halt(
+                    "Verified Binance fee asset balance reconciled; operator review required before resuming"
+                )
             return True
         except Exception as exc:
             self._last_reconciliation_ok = False

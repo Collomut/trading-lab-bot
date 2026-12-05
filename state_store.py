@@ -165,6 +165,54 @@ class StateStore:
             conn.execute("INSERT INTO state(key,value_json) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json", (key, encoded))
             conn.commit()
 
+    def reconcile_verified_asset_fee(self, *, asset, expected_baseline, new_baseline,
+                                     position_symbol=None, expected_position_amount=None,
+                                     updated_position=None, details):
+        """Atomically apply a fill-verified third-asset fee to baseline/position state."""
+        if not isinstance(asset, str) or not asset.isalnum() or not isinstance(details, dict):
+            raise ValueError("Invalid verified fee reconciliation")
+        encoded_details = json.dumps(details, allow_nan=False, separators=(",", ":"))
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT value_json FROM state WHERE key='baseline_asset_balances'").fetchone()
+            if not row:
+                conn.rollback()
+                return False
+            baseline = json.loads(row[0])
+            if not isinstance(baseline, dict) or str(baseline.get(asset)) != str(expected_baseline):
+                conn.rollback()
+                return False
+            baseline[asset] = str(new_baseline)
+            if position_symbol is not None:
+                if (not isinstance(position_symbol, str) or not isinstance(updated_position, dict)
+                        or expected_position_amount is None):
+                    conn.rollback()
+                    return False
+                position_row = conn.execute(
+                    "SELECT value_json FROM positions WHERE symbol=?", (position_symbol,)
+                ).fetchone()
+                if not position_row:
+                    conn.rollback()
+                    return False
+                position = json.loads(position_row[0])
+                if str(position.get("amount")) != str(expected_position_amount):
+                    conn.rollback()
+                    return False
+                conn.execute(
+                    "UPDATE positions SET value_json=? WHERE symbol=?",
+                    (json.dumps(updated_position, allow_nan=False, separators=(",", ":")), position_symbol),
+                )
+            conn.execute(
+                "UPDATE state SET value_json=? WHERE key='baseline_asset_balances'",
+                (json.dumps(baseline, allow_nan=False, separators=(",", ":")),),
+            )
+            conn.execute(
+                "INSERT INTO audit_events(event_type,details_json) VALUES(?,?)",
+                ("verified_asset_fee_reconciled", encoded_details),
+            )
+            conn.commit()
+        return True
+
     def read_positions(self):
         with closing(self._connect()) as conn:
             rows = conn.execute("SELECT symbol,value_json FROM positions ORDER BY symbol").fetchall()

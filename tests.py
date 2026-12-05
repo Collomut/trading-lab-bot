@@ -1795,6 +1795,27 @@ class TestStateStoreAndPersistence(unittest.TestCase):
                 self.assertIn("audit_events", tables)
                 self.assertIn("schema_migrations", tables)
 
+    def test_verified_fee_asset_update_is_atomic_and_requires_expected_state(self):
+        with TemporaryDirectory() as tmpdir:
+            store = StateStore(Path(tmpdir) / "state.db")
+            store.write_state("baseline_asset_balances", {"BNB": "0.0001"})
+            store.write_positions({"BNB/USDT": {"amount": 1.0, "accounting_complete": True}})
+            details = {"asset": "BNB", "verified_fee_amount": "0.0002"}
+            self.assertTrue(store.reconcile_verified_asset_fee(
+                asset="BNB", expected_baseline="0.0001", new_baseline="0",
+                position_symbol="BNB/USDT", expected_position_amount="1.0",
+                updated_position={"amount": 0.9999, "accounting_complete": False}, details=details,
+            ))
+            self.assertEqual(store.read_state("baseline_asset_balances"), {"BNB": "0"})
+            self.assertEqual(store.read_positions()["BNB/USDT"]["amount"], 0.9999)
+            event = store.list_events(1)[0]
+            self.assertEqual(event["event_type"], "verified_asset_fee_reconciled")
+            self.assertFalse(store.reconcile_verified_asset_fee(
+                asset="BNB", expected_baseline="0.0001", new_baseline="0",
+                details=details,
+            ))
+            self.assertEqual(store.read_state("baseline_asset_balances"), {"BNB": "0"})
+
     def test_sqlite_store_trades_parity(self):
         with TemporaryDirectory() as tmpdir:
             store = StateStore(Path(tmpdir) / "state.db")
@@ -3995,6 +4016,128 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertEqual(bot.risk_manager.store.read_state("baseline_asset_balances"), {"XRP": "0.0985"})
             events = bot.risk_manager.store.list_events(10)
             self.assertTrue(any(event["event_type"] == "dust_balance_rebased" for event in events))
+
+    def test_reconciliation_accounts_for_exact_verified_bnb_fees_and_pauses_for_review(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT", "BNB/USDT"]),
+            )
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            store = bot.risk_manager.store
+            store.write_state("paper_environment", "demo")
+            store.write_state("baseline_asset_balances", {"BTC": "0", "BNB": "0.00005"})
+            store.append_event("external_close_reconciled", {"symbol": "BNB/USDT"})
+            bot.risk_manager.open_position(
+                "BNB/USDT", 500.0, 1.0, order_id="bnb-entry",
+                route="manual_operator", stop_policy="operator_no_stop",
+            )
+            store.create_order_intent("btc-fee-order", "BTC/USDT", "sell", "0.01", {"source": "manual"})
+            store.update_order("btc-fee-order", "SUBMITTED")
+            store.update_order(
+                "btc-fee-order", "FILLED", exchange_order_id="btc-fee-1", filled="0.01",
+                average="40000", response={"id": "btc-fee-1"},
+            )
+            store.mark_order_applied("btc-fee-order")
+
+            bot.exchange = Mock()
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0", "BNB": "0.99995", "USDT": "100"}}, []
+            )
+            bot.exchange.exchange.load_markets.return_value = None
+            bot.exchange.exchange.precisionMode = 4
+            bot.exchange.exchange.TICK_SIZE = 4
+            bot.exchange.exchange.DECIMAL_PLACES = 2
+            bot.exchange.exchange.SIGNIFICANT_DIGITS = 3
+            bot.exchange.exchange.market.side_effect = lambda symbol: {"precision": {"amount": 0.00000001}}
+            bot.exchange.amount_to_precision.side_effect = lambda symbol, amount: format(Decimal(str(amount)).quantize(Decimal("0.00000001")), "f")
+            bot.exchange.fetch_order.return_value = {
+                "id": "btc-fee-1", "symbol": "BTC/USDT", "side": "sell",
+                "status": "closed", "filled": "0.01",
+            }
+            bot.exchange.fetch_order_trades.return_value = [{
+                "id": "trade-1", "order": "btc-fee-1", "symbol": "BTC/USDT", "amount": "0.01",
+                "fees": [{"currency": "BNB", "cost": "0.0001"}],
+            }]
+            bot._last_reconciliation_ok = False
+            bot._cycle_lock = threading.Lock()
+
+            self.assertTrue(bot._reconcile_exchange_state())
+            saved = bot.risk_manager.open_positions["BNB/USDT"]
+            self.assertEqual(saved.amount, 0.99995)
+            self.assertFalse(saved.accounting_complete)
+            self.assertEqual(Decimal(store.read_state("baseline_asset_balances")["BNB"]), Decimal("0"))
+            self.assertTrue(bot.risk_manager._is_halted)
+            self.assertIn("fee asset balance reconciled", bot.risk_manager._halt_reason)
+            self.assertEqual(bot.risk_manager.entry_mode(), "EXIT_ONLY")
+            event = next(
+                item for item in store.list_events(100)
+                if item["event_type"] == "verified_asset_fee_reconciled"
+            )
+            self.assertEqual(event["details"]["order_ids"], ["btc-fee-1"])
+            bot.exchange.place_market_sell.assert_not_called()
+
+    def test_reconciliation_does_not_rebase_when_verified_fee_does_not_explain_difference(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BTC/USDT", "BNB/USDT"]),
+            )
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            store = bot.risk_manager.store
+            store.write_state("paper_environment", "demo")
+            store.write_state("baseline_asset_balances", {"BTC": "0", "BNB": "0.00005"})
+            store.append_event("external_close_reconciled", {"symbol": "BNB/USDT"})
+            bot.risk_manager.open_position(
+                "BNB/USDT", 500.0, 1.0, order_id="bnb-entry",
+                route="manual_operator", stop_policy="operator_no_stop",
+            )
+            store.create_order_intent("btc-fee-order", "BTC/USDT", "sell", "0.01", {"source": "manual"})
+            store.update_order("btc-fee-order", "SUBMITTED")
+            store.update_order(
+                "btc-fee-order", "FILLED", exchange_order_id="btc-fee-1", filled="0.01",
+                average="40000", response={"id": "btc-fee-1"},
+            )
+            store.mark_order_applied("btc-fee-order")
+            store.create_order_intent("btc-fee-order-duplicate", "BTC/USDT", "sell", "0.01", {"source": "manual"})
+            store.update_order("btc-fee-order-duplicate", "SUBMITTED")
+            store.update_order(
+                "btc-fee-order-duplicate", "FILLED", exchange_order_id="btc-fee-1", filled="0.01",
+                average="40000", response={"id": "btc-fee-1"},
+            )
+            store.mark_order_applied("btc-fee-order-duplicate")
+            bot.exchange = Mock()
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0", "BNB": "0.99985", "USDT": "100"}}, []
+            )
+            bot.exchange.exchange.load_markets.return_value = None
+            bot.exchange.exchange.precisionMode = 4
+            bot.exchange.exchange.TICK_SIZE = 4
+            bot.exchange.exchange.DECIMAL_PLACES = 2
+            bot.exchange.exchange.SIGNIFICANT_DIGITS = 3
+            bot.exchange.exchange.market.side_effect = lambda symbol: {"precision": {"amount": 0.00000001}}
+            bot.exchange.amount_to_precision.side_effect = lambda symbol, amount: format(Decimal(str(amount)).quantize(Decimal("0.00000001")), "f")
+            bot.exchange.fetch_order.return_value = {
+                "id": "btc-fee-1", "symbol": "BTC/USDT", "side": "sell",
+                "status": "closed", "filled": "0.01",
+            }
+            bot.exchange.fetch_order_trades.return_value = [{
+                "id": "trade-1", "order": "btc-fee-1", "symbol": "BTC/USDT", "amount": "0.01",
+                "fees": [{"currency": "BNB", "cost": "0.0001"}],
+            }]
+            bot._last_reconciliation_ok = False
+            bot._cycle_lock = threading.Lock()
+
+            self.assertFalse(bot._reconcile_exchange_state())
+            self.assertEqual(store.read_state("baseline_asset_balances")["BNB"], "0.00005")
+            self.assertEqual(bot.risk_manager.open_positions["BNB/USDT"].amount, 1.0)
+            self.assertFalse(any(
+                item["event_type"] == "verified_asset_fee_reconciled"
+                for item in store.list_events(100)
+            ))
+            self.assertIn("reported=0.99985", bot._last_account_error)
 
     def test_reconciliation_does_not_auto_record_tradeable_balance(self):
         with TemporaryDirectory() as persistence_dir:
