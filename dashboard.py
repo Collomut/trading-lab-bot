@@ -432,6 +432,7 @@ class WebDashboard:
         self.app.router.add_post('/api/reconcile-orders-only', self.handle_reconcile_orders_only)
         self.app.router.add_post('/api/exit-only', self.handle_exit_only)
         self.app.router.add_post('/api/review-demo-reset', self.handle_demo_reset_review)
+        self.app.router.add_post('/api/review-demo-balance', self.handle_demo_balance_review)
         self.app.router.add_post('/api/resume', self.handle_resume_entries)
         self.app.router.add_post('/api/clear-route-halts', self.handle_clear_route_halts)
         self.app.router.add_post('/api/emergency-stop', self.handle_emergency_stop)
@@ -1253,6 +1254,19 @@ class WebDashboard:
                 and not positions
                 and not unresolved_orders
             ),
+            "demo_balance_review_available": bool(
+                self.config.exchange.paper_trading
+                and self.config.exchange.paper_environment == "demo"
+                and not is_fallback_sim
+                and risk._is_halted
+                and not positions
+                and not unresolved_orders
+                and "balance mismatch for configured asset " in str(self.bot._last_account_error or "")
+            ),
+            "demo_balance_review_asset": (
+                str(self.bot._last_account_error).split("balance mismatch for configured asset ", 1)[1].split(":", 1)[0]
+                if "balance mismatch for configured asset " in str(self.bot._last_account_error or "") else ""
+            ),
             "testnet_smoke_attempted": risk.store.read_state("testnet_smoke_trade") is not None,
             "prices": prices,
             "market_summary": market_summary,
@@ -1537,6 +1551,8 @@ class WebDashboard:
             "terminal_demo_sell_recovery_available": False,
             "closed_trade_accounting_review_available": False,
             "demo_reset_review_available": False,
+            "demo_balance_review_available": False,
+            "demo_balance_review_asset": "",
             "resume_available": False,
             "manual_resume_available": False,
             "testnet_smoke_attempted": False,
@@ -1689,8 +1705,8 @@ class WebDashboard:
                 "mode": str(details.get("mode", ""))[:24],
                 "source": str(details.get("source", ""))[:40],
             }
-        if event_type in {"protective_stop_placed", "protective_stop_filled", "protective_stop_cancelled", "partial_entry_fill", "partial_exit_reconciled", "protective_stop_balance_rebased_after_review", "dust_balance_rebased", "verified_asset_fee_reconciled"}:
-            allowed = ("symbol", "asset", "amount", "filled", "remaining", "stop_price", "average", "dust_amount", "baseline_updated", "baseline_was_missing", "unattributed_balance", "accounting_complete", "previous_baseline", "new_baseline", "account_balance", "reported_balance", "difference", "verified_fee_amount", "baseline_fee_amount", "position_fee_amount", "position_symbol", "operator_review", "below_minimum_notional", "evidence")
+        if event_type in {"protective_stop_placed", "protective_stop_filled", "protective_stop_cancelled", "partial_entry_fill", "partial_exit_reconciled", "protective_stop_balance_rebased_after_review", "dust_balance_rebased", "verified_asset_fee_reconciled", "demo_asset_balance_rebased_after_review", "demo_asset_balance_reviewed"}:
+            allowed = ("symbol", "asset", "amount", "filled", "remaining", "stop_price", "average", "dust_amount", "baseline_updated", "baseline_was_missing", "unattributed_balance", "accounting_complete", "previous_baseline", "new_baseline", "account_balance", "reported_balance", "difference", "verified_fee_amount", "baseline_fee_amount", "position_fee_amount", "position_symbol", "operator_review", "below_minimum_notional", "entries_remain_paused", "evidence")
             return {key: str(details[key])[:80] for key in allowed if details.get(key) is not None}
         if event_type == "protective_stop_review_acknowledged":
             return {"message": "Protective-stop review acknowledged after account reconciliation."}
@@ -2079,6 +2095,27 @@ class WebDashboard:
             return web.json_response({"success": False, "message": "Confirm that Binance Demo was reset before reviewing it."}, status=400)
         loop = asyncio.get_event_loop()
         success, message = await loop.run_in_executor(None, self.bot.review_demo_account_reset)
+        return web.json_response({
+            "success": success,
+            "entry_mode": self.bot.risk_manager.entry_mode(),
+            "message": message,
+        }, status=200 if success else 409)
+
+    async def handle_demo_balance_review(self, request):
+        if not self._is_valid_origin(request):
+            return web.json_response({"error": "Same-origin request required."}, status=403)
+        self._status_cache = None
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict) or payload.get("balance_review_confirmed") is not True:
+            return web.json_response({"success": False, "message": "Confirm the Binance Demo balance review first."}, status=400)
+        asset = payload.get("asset")
+        if not isinstance(asset, str):
+            return web.json_response({"success": False, "message": "Select the mismatched asset and refresh the account check."}, status=400)
+        loop = asyncio.get_event_loop()
+        success, message = await loop.run_in_executor(None, self.bot.review_demo_balance_mismatch, asset)
         return web.json_response({
             "success": success,
             "entry_mode": self.bot.risk_manager.entry_mode(),

@@ -226,6 +226,7 @@ class RiskManager:
         "Demo sell reconciled",
         "Demo close reconciled",
         "Verified Binance fee asset balance reconciled",
+        "Demo balance difference reviewed",
         "Closed-trade accounting reviewed",
         "Exchange stop filled",
         "Consecutive loss limit reached",

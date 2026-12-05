@@ -443,6 +443,30 @@ class PostgresStateStore:
                 ON CONFLICT(key) DO UPDATE SET value_json=EXCLUDED.value_json
             """, (key, encoded))
 
+    def review_demo_asset_balance(self, *, asset, expected_baseline, reported_balance, details):
+        """Atomically save an operator-reviewed Demo baseline and its audit event."""
+        if not isinstance(asset, str) or not asset.isalnum() or not isinstance(expected_baseline, dict) or not isinstance(details, dict):
+            raise ValueError("Invalid Demo balance review")
+        encoded_details = json.dumps(details, allow_nan=False, separators=(",", ":"))
+        with self._pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                "SELECT value_json FROM bot_private.state WHERE key='baseline_asset_balances' FOR UPDATE"
+            ).fetchone()
+            current = row["value_json"] if row else None
+            if current != expected_baseline:
+                return False
+            current = dict(current)
+            current[asset] = str(reported_balance)
+            conn.execute(
+                "UPDATE bot_private.state SET value_json=%s::jsonb WHERE key='baseline_asset_balances'",
+                (json.dumps(current, allow_nan=False, separators=(",", ":")),),
+            )
+            conn.execute(
+                "INSERT INTO bot_private.audit_events(event_type,details_json,created_at) VALUES(%s,%s::jsonb,%s)",
+                ("demo_asset_balance_rebased_after_review", encoded_details, self._now()),
+            )
+            return True
+
     def reconcile_verified_asset_fee(self, *, asset, expected_baseline, new_baseline,
                                      position_symbol=None, expected_position_amount=None,
                                      updated_position=None, details):

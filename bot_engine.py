@@ -1477,11 +1477,14 @@ class TradingBot:
             if kind in {
                 "external_close_reconciled", "sell_dust_reconciled", "protective_stop_filled",
                 "protective_stop_balance_rebased_after_review", "dust_balance_rebased",
-                "verified_asset_fee_reconciled",
+                "verified_asset_fee_reconciled", "demo_asset_balance_rebased_after_review",
             }:
                 symbol = str(details.get("symbol") or "")
                 relevant = symbol.split("/", 1)[0] == asset
-                relevant = relevant or (kind == "verified_asset_fee_reconciled" and details.get("asset") == asset)
+                relevant = relevant or (
+                    kind in {"verified_asset_fee_reconciled", "demo_asset_balance_rebased_after_review"}
+                    and details.get("asset") == asset
+                )
             elif kind == "demo_account_reset_balance_baselined":
                 new_baseline = details.get("new_baseline")
                 relevant = isinstance(new_baseline, dict) and asset in new_baseline
@@ -1935,6 +1938,7 @@ class TradingBot:
     def _reconcile_exchange_state(
         self, *, allow_manual_review_rebaseline: bool = False,
         allow_demo_reset_rebaseline: bool = False,
+        demo_balance_review_asset: str | None = None,
     ) -> bool:
         """Block all order activity until authenticated account state matches local state."""
         try:
@@ -2073,6 +2077,22 @@ class TradingBot:
                 # tolerance, so accumulate instead of letting the last pair win.
                 tolerances[base] = tolerances.get(base, Decimal(0)) + step / 2
                 amount_steps[base] = max(amount_steps.get(base, Decimal(0)), step)
+            if demo_balance_review_asset is not None:
+                if (not allow_demo_reset_rebaseline and
+                        not (self.config.exchange.paper_trading and self.config.exchange.paper_environment == "demo")):
+                    raise ValueError("balance review is available only for Binance Demo")
+                if self.risk_manager.open_positions or self.risk_manager.store.unresolved_orders() or open_orders:
+                    raise ValueError("balance review requires no positions or unresolved orders")
+                mismatches = []
+                for base in set(configured.values()):
+                    actual = Decimal(str(totals.get(base) or 0))
+                    expected_balance = Decimal(str(baseline.get(base, "0")))
+                    if not actual.is_finite() or actual < 0 or not expected_balance.is_finite():
+                        raise ValueError(f"balance review found an invalid {base} balance")
+                    if abs(actual - expected_balance) > tolerances[base]:
+                        mismatches.append(base)
+                if set(mismatches) != {demo_balance_review_asset}:
+                    raise ValueError("balance review is blocked unless exactly the selected asset has a mismatch")
             expected_stop_ids = {
                 str(position.stop_order_id): symbol
                 for symbol, position in self.risk_manager.open_positions.items()
@@ -2256,6 +2276,14 @@ class TradingBot:
                         and reported.is_finite()
                         and reported >= 0
                     )
+                    may_review_demo_balance = (
+                        demo_balance_review_asset == base
+                        and self.config.exchange.paper_trading
+                        and self.config.exchange.paper_environment == "demo"
+                        and not self.risk_manager.open_positions
+                        and not self.risk_manager.store.unresolved_orders()
+                        and not open_orders
+                    )
                     # Auto-record untradable dust: an excess below the exchange's
                     # minimum notional can never be sold, so re-baseline it instead
                     # of failing reconciliation forever. Only when flat with no
@@ -2263,6 +2291,7 @@ class TradingBot:
                     excess = reported - expected
                     dust_auto_sweep = (
                         not may_rebaseline
+                        and not may_review_demo_balance
                         and excess.is_finite()
                         and excess > 0
                         and not self.risk_manager.open_positions
@@ -2270,7 +2299,7 @@ class TradingBot:
                         and not open_orders
                         and self._below_minimum_notional(symbol, excess)
                     )
-                    if not may_rebaseline and not dust_auto_sweep:
+                    if not may_rebaseline and not may_review_demo_balance and not dust_auto_sweep:
                         fee_note = (
                             f"; verified third-asset fees={verified_fee_amount} {base} did not explain the full difference"
                             if verified_fee_amount is not None else ""
@@ -2281,9 +2310,26 @@ class TradingBot:
                         )
                     symbol = pending_symbol if may_rebaseline else base_symbols[0]
                     previous = str(baseline.get(base, "0"))
-                    baseline = dict(baseline)
-                    baseline[base] = str(reported)
-                    self.risk_manager.store.write_state("baseline_asset_balances", baseline)
+                    if may_review_demo_balance:
+                        reviewer = getattr(self.risk_manager.store, "review_demo_asset_balance", None)
+                        review_details = {
+                            "asset": base,
+                            "previous_baseline": previous,
+                            "account_balance": str(reported),
+                            "difference": str(reported - Decimal(previous)),
+                            "operator_review": True,
+                            "entries_remain_paused": True,
+                        }
+                        if not callable(reviewer) or not reviewer(
+                                asset=base, expected_baseline=dict(baseline),
+                                reported_balance=str(reported), details=review_details):
+                            raise ValueError("Demo balance review could not be saved atomically; refresh and retry")
+                        baseline = dict(baseline)
+                        baseline[base] = str(reported)
+                    else:
+                        baseline = dict(baseline)
+                        baseline[base] = str(reported)
+                        self.risk_manager.store.write_state("baseline_asset_balances", baseline)
                     if may_rebaseline:
                         self.risk_manager.store.append_event("protective_stop_balance_rebased_after_review", {
                             "symbol": symbol,
@@ -2293,6 +2339,8 @@ class TradingBot:
                             "stop_order_id": str(pending_details.get("order_id", "")),
                             "operator_review": True,
                         })
+                    elif may_review_demo_balance:
+                        pass  # The baseline update and this audit event were committed atomically above.
                     else:
                         self.risk_manager.store.append_event("dust_balance_rebased", {
                             "symbol": symbol,
@@ -4625,6 +4673,38 @@ class TradingBot:
             self.risk_manager.halt("Demo reset review failed; operator review required")
             logger.exception("Could not review reset Binance Demo account (%s)", type(exc).__name__)
             return False, "Demo reset review failed. Trading remains halted; inspect the account check and service logs."
+        finally:
+            self._cycle_lock.release()
+
+    def review_demo_balance_mismatch(self, asset: str) -> tuple[bool, str]:
+        """Record one explicitly reviewed Binance Demo balance difference without sending an order."""
+        if not isinstance(asset, str) or not asset.isalnum() or len(asset) > 16:
+            return False, "Select a valid mismatched asset. No order was sent."
+        if not self._cycle_lock.acquire(timeout=10):
+            return False, "The account check is busy. Wait and try again."
+        try:
+            if not (self.config.exchange.paper_trading and self.config.exchange.paper_environment == "demo"):
+                return False, "Balance review is available only for Binance Demo. No order was sent."
+            if getattr(self.exchange, "is_fallback_simulated", False):
+                return False, "A verified Binance Demo account is required. No balance was changed."
+            mismatch_marker = f"balance mismatch for configured asset {asset}:"
+            if mismatch_marker not in str(self._last_account_error or ""):
+                return False, "The selected asset is not the current reconciliation mismatch. Refresh and review again."
+            if self.risk_manager.open_positions or self.risk_manager.store.unresolved_orders():
+                return False, "Review requires no open positions or unresolved order records. No balance was changed."
+            self.risk_manager.set_exit_only()
+            if not self._reconcile_exchange_state(demo_balance_review_asset=asset):
+                detail = self._last_account_error or self.risk_manager._halt_reason
+                return False, f"Balance review failed; trading remains paused. {detail}"
+            self.risk_manager.set_exit_only()
+            self.risk_manager.halt("Demo balance difference reviewed; operator review required before resuming")
+            self.risk_manager.store.append_event("demo_asset_balance_reviewed", {
+                "asset": asset, "operator_review": True, "entries_remain_paused": True,
+            })
+            return True, f"{asset} balance difference recorded for Binance Demo. Entries remain paused; no order was sent."
+        except Exception as exc:
+            logger.exception("Could not review Binance Demo balance difference (%s)", type(exc).__name__)
+            return False, "Balance review failed. Trading remains paused; no order was sent. Check Logs for the exact cause."
         finally:
             self._cycle_lock.release()
 

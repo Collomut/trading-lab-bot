@@ -4213,6 +4213,56 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             ))
             self.assertIn("reported=0.99985", bot._last_account_error)
 
+    def test_operator_review_rebases_only_one_flat_demo_balance_and_keeps_entries_paused(self):
+        with TemporaryDirectory() as persistence_dir:
+            cfg = BotConfig(dashboard_token="test_token")
+            cfg.exchange.paper_trading = True
+            cfg.exchange.paper_environment = "demo"
+            cfg.strategy.trading_pairs = ["BTC/USDT", "BNB/USDT"]
+            cfg.data_dir = persistence_dir
+            bot = object.__new__(TradingBot)
+            bot.config = cfg
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            store = bot.risk_manager.store
+            store.write_state("paper_environment", "demo")
+            store.write_state("baseline_asset_balances", {"BTC": "0", "BNB": "1.00005"})
+            bot.risk_manager.halt("Exchange reconciliation failed: balance mismatch for configured asset BNB")
+            bot.exchange = Mock()
+            bot.exchange.is_fallback_simulated = False
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0", "BNB": "0.99985", "USDT": "100"}}, []
+            )
+            bot.exchange.exchange.load_markets.return_value = None
+            bot.exchange.exchange.precisionMode = 4
+            bot.exchange.exchange.TICK_SIZE = 4
+            bot.exchange.exchange.DECIMAL_PLACES = 2
+            bot.exchange.exchange.SIGNIFICANT_DIGITS = 3
+            bot.exchange.exchange.market.side_effect = lambda symbol: {"precision": {"amount": 0.00000001}}
+            bot.exchange.amount_to_precision.side_effect = lambda symbol, amount: format(
+                Decimal(str(amount)).quantize(Decimal("0.00000001")), "f"
+            )
+            bot.exchange.fetch_my_trades_since.return_value = []
+            bot._last_reconciliation_ok = False
+            bot._last_account_error = (
+                "Account reconciliation failed (balance mismatch for configured asset BNB: "
+                "reported=0.99985; expected=1.00005; difference=-0.00020)."
+            )
+            bot._cycle_lock = threading.Lock()
+
+            success, message = bot.review_demo_balance_mismatch("BNB")
+
+            self.assertTrue(success, message)
+            self.assertEqual(store.read_state("baseline_asset_balances"), {"BTC": "0", "BNB": "0.99985"})
+            self.assertTrue(bot.risk_manager._is_halted)
+            self.assertEqual(bot.risk_manager.entry_mode(), "EXIT_ONLY")
+            self.assertTrue(RiskManager.is_reviewed_clear_halt(bot.risk_manager._halt_reason))
+            events = store.list_events(10)
+            self.assertTrue(any(e["event_type"] == "demo_asset_balance_rebased_after_review" for e in events))
+            self.assertTrue(any(e["event_type"] == "demo_asset_balance_reviewed" for e in events))
+            self.assertIsNotNone(bot._asset_baseline_cutoff("BNB"))
+            bot.exchange.place_market_buy.assert_not_called()
+            bot.exchange.place_market_sell.assert_not_called()
+
     def test_reconciliation_does_not_auto_record_tradeable_balance(self):
         with TemporaryDirectory() as persistence_dir:
             bot = object.__new__(TradingBot)

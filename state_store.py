@@ -165,6 +165,31 @@ class StateStore:
             conn.execute("INSERT INTO state(key,value_json) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json", (key, encoded))
             conn.commit()
 
+    def review_demo_asset_balance(self, *, asset, expected_baseline, reported_balance, details):
+        """Atomically save an operator-reviewed Demo baseline and its audit event."""
+        if not isinstance(asset, str) or not asset.isalnum() or not isinstance(expected_baseline, dict) or not isinstance(details, dict):
+            raise ValueError("Invalid Demo balance review")
+        encoded_details = json.dumps(details, allow_nan=False, separators=(",", ":"))
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT value_json FROM state WHERE key='baseline_asset_balances'").fetchone()
+            current = json.loads(row[0]) if row else None
+            if current != expected_baseline:
+                conn.rollback()
+                return False
+            current = dict(current)
+            current[asset] = str(reported_balance)
+            conn.execute(
+                "UPDATE state SET value_json=? WHERE key='baseline_asset_balances'",
+                (json.dumps(current, allow_nan=False, separators=(",", ":")),),
+            )
+            conn.execute(
+                "INSERT INTO audit_events(event_type,details_json) VALUES(?,?)",
+                ("demo_asset_balance_rebased_after_review", encoded_details),
+            )
+            conn.commit()
+            return True
+
     def reconcile_verified_asset_fee(self, *, asset, expected_baseline, new_baseline,
                                      position_symbol=None, expected_position_amount=None,
                                      updated_position=None, details):
