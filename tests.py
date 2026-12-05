@@ -4127,6 +4127,30 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertEqual(event["details"]["order_ids"], ["btc-fee-1"])
             bot.exchange.place_market_sell.assert_not_called()
 
+    def test_asset_fee_baseline_cutoff_accepts_postgres_json_text_reset_event(self):
+        bot = object.__new__(TradingBot)
+        bot.risk_manager = SimpleNamespace(store=Mock())
+        bot.risk_manager.store.list_events.return_value = [{
+            "event_type": "demo_account_reset_balance_baselined",
+            "details": '{"new_baseline":{"BNB":"0.98"}}',
+            "created_at": "2026-12-05T12:34:56+00:00",
+        }]
+
+        cutoff = bot._asset_baseline_cutoff("BNB")
+
+        self.assertEqual(cutoff, datetime(2026, 12, 5, 12, 34, 56, tzinfo=timezone.utc))
+
+    def test_asset_fee_baseline_cutoff_ignores_untrusted_existing_baseline_marker(self):
+        bot = object.__new__(TradingBot)
+        bot.risk_manager = SimpleNamespace(store=Mock())
+        bot.risk_manager.store.list_events.return_value = [{
+            "event_type": "paper_environment_baselined",
+            "details": {"existing_baseline": True, "environment": "demo"},
+            "created_at": "2026-12-05T12:34:56+00:00",
+        }]
+
+        self.assertIsNone(bot._asset_baseline_cutoff("BNB"))
+
     def test_reconciliation_does_not_rebase_when_verified_fee_does_not_explain_difference(self):
         with TemporaryDirectory() as persistence_dir:
             bot = object.__new__(TradingBot)

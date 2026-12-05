@@ -1460,6 +1460,16 @@ class TradingBot:
             if not isinstance(event, dict):
                 continue
             details = event.get("details")
+            # SQLite stores event details as JSON text while PostgreSQL's
+            # JSONB adapter normally returns a mapping. Older PostgreSQL
+            # deployments and migration paths may still return serialized
+            # JSON, so normalize both representations before trusting an
+            # audit record as a balance-baseline marker.
+            if isinstance(details, str):
+                try:
+                    details = json.loads(details)
+                except (TypeError, ValueError):
+                    continue
             if not isinstance(details, dict):
                 continue
             kind = event.get("event_type")
@@ -1489,8 +1499,14 @@ class TradingBot:
         """Sum third-asset commissions from complete Binance history after the baseline."""
         cutoff = self._asset_baseline_cutoff(asset)
         fetch_my_trades = getattr(self.exchange, "fetch_my_trades_since", None)
-        if cutoff is None or not callable(fetch_my_trades):
-            logger.warning("Verified %s fee reconciliation skipped: no trusted baseline time or private trade-history reader", asset)
+        if cutoff is None:
+            logger.warning(
+                "Verified %s fee reconciliation skipped: no timestamped audit event proves when its saved balance baseline began",
+                asset,
+            )
+            return None
+        if not callable(fetch_my_trades):
+            logger.warning("Verified %s fee reconciliation skipped: private Binance trade-history reader is unavailable", asset)
             return None
         deduction = Decimal("0")
         order_ids = []
