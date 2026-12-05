@@ -715,6 +715,15 @@ class ExchangeConnector:
             except ccxt.BaseError as exc:
                 logger.warning("Private trade-history lookup unavailable for %s (%s)", symbol, type(exc).__name__)
                 return []
+            if isinstance(account_trades, list) and not account_trades:
+                # Some Binance Demo API paths may ignore the orderId filter.
+                # Search the recent account history as a bounded fallback, then
+                # accept only fills whose normalized order id is an exact match.
+                try:
+                    account_trades = fetch_my_trades(symbol, None, 1000, {})
+                except ccxt.BaseError as exc:
+                    logger.warning("Recent private trade-history lookup unavailable for %s (%s)", symbol, type(exc).__name__)
+                    return []
             if not isinstance(account_trades, list) or len(account_trades) >= 1000:
                 logger.warning("Private trade-history lookup for %s was incomplete or malformed", symbol)
                 return []
@@ -722,6 +731,8 @@ class ExchangeConnector:
                 trade for trade in account_trades
                 if isinstance(trade, dict) and str(trade.get("order") or trade.get("orderId") or "") == str(order_id)
             ]
+            if not matched:
+                logger.warning("Binance private trade history has no fills for saved order on %s", symbol)
             return matched
 
     def get_usdt_balance(self) -> float:

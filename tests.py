@@ -2171,6 +2171,24 @@ class TestExchangeConnectorAndSecurity(unittest.TestCase):
             "BTC/USDT", None, 1000, {"orderId": "123"}
         )
 
+    def test_binance_demo_history_ignoring_order_filter_uses_recent_fills_exactly(self):
+        connector = object.__new__(ExchangeConnector)
+        connector.config = SimpleNamespace(paper_trading=True, paper_environment="demo")
+        connector._lock_obj = threading.RLock()
+        connector.exchange = Mock()
+        connector.exchange.fetch_order_trades.return_value = []
+        connector.exchange.fetch_my_trades.side_effect = [[], [
+            {"id": "fill-1", "order": "123", "symbol": "BTC/USDT", "amount": 0.1},
+            {"id": "other-fill", "order": "456", "symbol": "BTC/USDT", "amount": 0.2},
+        ]]
+
+        fills = connector.fetch_order_trades("123", "BTC/USDT")
+
+        self.assertEqual([fill["id"] for fill in fills], ["fill-1"])
+        self.assertEqual(connector.exchange.fetch_my_trades.call_count, 2)
+        self.assertEqual(connector.exchange.fetch_my_trades.call_args_list[1].args,
+                         ("BTC/USDT", None, 1000, {}))
+
     def test_binance_private_trade_history_fallback_rejects_truncated_result(self):
         connector = object.__new__(ExchangeConnector)
         connector.config = SimpleNamespace(paper_trading=True, paper_environment="demo")
