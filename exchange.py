@@ -735,6 +735,27 @@ class ExchangeConnector:
                 logger.warning("Binance private trade history has no fills for saved order on %s", symbol)
             return matched
 
+    def fetch_my_trades_since(self, symbol: str, since: int, limit: int = 1000) -> list | None:
+        """Read bounded private fills since a known account-baseline timestamp."""
+        if not symbol or not isinstance(since, int) or since < 0 or limit < 1 or limit > 1000:
+            return None
+        if self._is_simulated():
+            return []
+        fetch_trades = getattr(self.exchange, "fetch_my_trades", None)
+        if not callable(fetch_trades):
+            return None
+        with self._exchange_lock:
+            try:
+                trades = fetch_trades(symbol, since, limit)
+            except Exception as exc:
+                logger.warning("Private fill history unavailable for %s (%s)", symbol, type(exc).__name__)
+                return None
+        # A full page may be truncated, so it cannot prove that all fees were seen.
+        if not isinstance(trades, list) or len(trades) >= limit:
+            logger.warning("Private fill history for %s was incomplete or malformed", symbol)
+            return None
+        return trades
+
     def get_usdt_balance(self) -> float:
         """Get available USDT balance."""
         balance = self.get_balance()

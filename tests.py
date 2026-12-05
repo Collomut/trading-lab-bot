@@ -2153,6 +2153,19 @@ class TestStateStoreAndPersistence(unittest.TestCase):
 class TestExchangeConnectorAndSecurity(unittest.TestCase):
     """Verifies exchange connector guardrails, live refusal, credential safety, and rate-limiting."""
 
+    def test_private_trade_history_since_requires_a_complete_page(self):
+        connector = object.__new__(ExchangeConnector)
+        connector.config = SimpleNamespace(paper_trading=True, paper_environment="demo")
+        connector._lock_obj = threading.RLock()
+        connector.exchange = Mock()
+        connector.exchange.fetch_my_trades.return_value = [{"id": "fill-1", "timestamp": 2000}]
+
+        self.assertEqual(connector.fetch_my_trades_since("BTC/USDT", 1000), [{"id": "fill-1", "timestamp": 2000}])
+        connector.exchange.fetch_my_trades.assert_called_once_with("BTC/USDT", 1000, 1000)
+
+        connector.exchange.fetch_my_trades.return_value = [{"id": f"fill-{i}"} for i in range(1000)]
+        self.assertIsNone(connector.fetch_my_trades_since("BTC/USDT", 1000))
+
     def test_binance_private_trade_history_fallback_matches_exact_order(self):
         connector = object.__new__(ExchangeConnector)
         connector.config = SimpleNamespace(paper_trading=True, paper_environment="demo")
@@ -4079,14 +4092,6 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
                 "BNB/USDT", 500.0, 1.0, order_id="bnb-entry",
                 route="manual_operator", stop_policy="operator_no_stop",
             )
-            store.create_order_intent("btc-fee-order", "BTC/USDT", "sell", "0.01", {"source": "manual"})
-            store.update_order("btc-fee-order", "SUBMITTED")
-            store.update_order(
-                "btc-fee-order", "FILLED", exchange_order_id="btc-fee-1", filled="0.01",
-                average="40000", response={"id": "btc-fee-1"},
-            )
-            store.mark_order_applied("btc-fee-order")
-
             bot.exchange = Mock()
             bot.exchange.fetch_account_snapshot.return_value = (
                 {"total": {"BTC": "0", "BNB": "0.99995", "USDT": "100"}}, []
@@ -4098,14 +4103,12 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.exchange.exchange.SIGNIFICANT_DIGITS = 3
             bot.exchange.exchange.market.side_effect = lambda symbol: {"precision": {"amount": 0.00000001}}
             bot.exchange.amount_to_precision.side_effect = lambda symbol, amount: format(Decimal(str(amount)).quantize(Decimal("0.00000001")), "f")
-            bot.exchange.fetch_order.return_value = {
-                "id": "btc-fee-1", "symbol": "BTC/USDT", "side": "sell",
-                "status": "closed", "filled": "0.01",
-            }
-            bot.exchange.fetch_order_trades.return_value = [{
-                "id": "trade-1", "order": "btc-fee-1", "symbol": "BTC/USDT", "amount": "0.01",
+            fill_timestamp = int(datetime.now(timezone.utc).timestamp() * 1000) + 1000
+            bot.exchange.fetch_my_trades_since.side_effect = lambda symbol, since, limit: ([{
+                "id": "trade-1", "order": "btc-fee-1", "symbol": "BTC/USDT",
+                "timestamp": fill_timestamp, "amount": "0.01",
                 "fees": [{"currency": "BNB", "cost": "0.0001"}],
-            }]
+            }] if symbol == "BTC/USDT" else [])
             bot._last_reconciliation_ok = False
             bot._cycle_lock = threading.Lock()
 
@@ -4165,14 +4168,15 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.exchange.exchange.SIGNIFICANT_DIGITS = 3
             bot.exchange.exchange.market.side_effect = lambda symbol: {"precision": {"amount": 0.00000001}}
             bot.exchange.amount_to_precision.side_effect = lambda symbol, amount: format(Decimal(str(amount)).quantize(Decimal("0.00000001")), "f")
-            bot.exchange.fetch_order.return_value = {
-                "id": "btc-fee-1", "symbol": "BTC/USDT", "side": "sell",
-                "status": "closed", "filled": "0.01",
-            }
-            bot.exchange.fetch_order_trades.return_value = [{
-                "id": "trade-1", "order": "btc-fee-1", "symbol": "BTC/USDT", "amount": "0.01",
+            fill_timestamp = int(datetime.now(timezone.utc).timestamp() * 1000) + 1000
+            duplicate_fill = {
+                "id": "trade-1", "order": "btc-fee-1", "symbol": "BTC/USDT",
+                "timestamp": fill_timestamp, "amount": "0.01",
                 "fees": [{"currency": "BNB", "cost": "0.0001"}],
-            }]
+            }
+            bot.exchange.fetch_my_trades_since.side_effect = lambda symbol, since, limit: (
+                [duplicate_fill, dict(duplicate_fill)] if symbol == "BTC/USDT" else []
+            )
             bot._last_reconciliation_ok = False
             bot._cycle_lock = threading.Lock()
 

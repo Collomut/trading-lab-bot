@@ -1486,88 +1486,77 @@ class TradingBot:
         return max(cutoffs) if cutoffs else None
 
     def _verified_fee_asset_deduction_since_baseline(self, asset: str):
-        """Sum third-asset commissions only when every post-baseline local fill is verified."""
+        """Sum third-asset commissions from complete Binance history after the baseline."""
         cutoff = self._asset_baseline_cutoff(asset)
-        list_intents = getattr(self.risk_manager.store, "list_order_intents", None)
-        if cutoff is None or not callable(list_intents):
-            return None
-        try:
-            intents = list_intents(10000)
-        except Exception:
+        fetch_my_trades = getattr(self.exchange, "fetch_my_trades_since", None)
+        if cutoff is None or not callable(fetch_my_trades):
+            logger.warning("Verified %s fee reconciliation skipped: no trusted baseline time or private trade-history reader", asset)
             return None
         deduction = Decimal("0")
         order_ids = []
-        seen_order_ids = set()
-        for intent in intents:
-            if not isinstance(intent, dict):
-                continue
-            symbol = str(intent.get("symbol") or "")
-            base = symbol.split("/", 1)[0]
-            state = str(intent.get("state") or "").upper()
-            if (not symbol or base == asset or state not in {"FILLED", "PARTIAL_CLOSED"}):
-                continue
-            created = self._parse_utc_timestamp(intent.get("created_at"))
-            if created is None:
-                continue
-            if created <= cutoff:
-                continue
-            order_id = str(intent.get("exchange_order_id") or "")
-            if not order_id or order_id in seen_order_ids:
+        seen_trade_ids = set()
+        since_ms = int(cutoff.timestamp() * 1000)
+        symbols = sorted(set(getattr(self.config.strategy, "trading_pairs", []) or []))
+        if not symbols:
+            logger.warning("Verified %s fee reconciliation skipped: no configured pairs to check", asset)
+            return None
+        for symbol in symbols:
+            if not isinstance(symbol, str) or "/" not in symbol:
                 return None
-            seen_order_ids.add(order_id)
+            base = symbol.split("/", 1)[0]
             try:
-                order = self.exchange.fetch_order(order_id, symbol)
-                journal_filled = Decimal(str(intent.get("filled")))
-                filled = Decimal(str(order.get("filled"))) if isinstance(order, dict) else Decimal("NaN")
-                if (not isinstance(order, dict) or str(order.get("id") or "") != order_id
-                        or str(order.get("symbol") or "") != symbol
-                        or str(order.get("side") or "").lower() != str(intent.get("side") or "").lower()
-                        or str(order.get("status") or "").lower() not in {"closed", "canceled", "expired"}
-                        or not journal_filled.is_finite() or journal_filled <= 0
-                        or not filled.is_finite() or filled != journal_filled):
+                fills = fetch_my_trades(symbol, since_ms, 1000)
+            except Exception as exc:
+                logger.warning("Verified %s fee reconciliation skipped: Binance fill history failed for %s (%s)",
+                               asset, symbol, type(exc).__name__)
+                return None
+            if not isinstance(fills, list):
+                logger.warning("Verified %s fee reconciliation skipped: Binance fill history is incomplete for %s",
+                               asset, symbol)
+                return None
+            for fill in fills:
+                if not isinstance(fill, dict) or str(fill.get("symbol") or symbol) != symbol:
                     return None
-                fills = self.exchange.fetch_order_trades(order_id, symbol)
-                if not isinstance(fills, list) or not fills:
+                created = self._parse_utc_timestamp(fill.get("datetime"))
+                if created is None and fill.get("timestamp") is not None:
+                    try:
+                        created = datetime.fromtimestamp(float(fill["timestamp"]) / 1000, tz=timezone.utc)
+                    except (TypeError, ValueError, OverflowError, OSError):
+                        return None
+                if created is None:
                     return None
-                fill_total = Decimal("0")
-                fee_total = Decimal("0")
-                seen_trade_ids = set()
-                for fill in fills:
-                    if not isinstance(fill, dict):
-                        return None
-                    if fill.get("order") is not None and str(fill.get("order")) != order_id:
-                        return None
-                    if fill.get("symbol") is not None and str(fill.get("symbol")) != symbol:
-                        return None
-                    trade_id = str(fill.get("id") or "")
-                    if trade_id and trade_id in seen_trade_ids:
-                        return None
-                    if trade_id:
-                        seen_trade_ids.add(trade_id)
+                if created <= cutoff:
+                    continue
+                order_id = str(fill.get("order") or fill.get("orderId") or "")
+                trade_id = str(fill.get("id") or fill.get("tradeId") or "")
+                if not order_id or not trade_id or (symbol, trade_id) in seen_trade_ids:
+                    logger.warning("Verified %s fee reconciliation skipped: ambiguous fill identity for %s", asset, symbol)
+                    return None
+                seen_trade_ids.add((symbol, trade_id))
+                try:
                     amount = Decimal(str(fill.get("amount")))
                     fees = self._order_fee_entries(fill)
                     if not amount.is_finite() or amount <= 0 or not fees:
                         return None
-                    fill_total += amount
                     for fee in fees:
                         cost = Decimal(str(fee.get("cost")))
                         currency = str(fee.get("currency") or "")
                         if not currency or not cost.is_finite() or cost < 0:
                             return None
+                        # A trade in the mismatched asset itself changes its
+                        # wallet balance by more than the fee, so fee-only
+                        # attribution is not safe in that case.
+                        if base == asset:
+                            logger.warning("Verified %s fee reconciliation skipped: %s itself traded after the balance baseline",
+                                           asset, asset)
+                            return None
                         if currency == asset:
-                            fee_total += cost
-                tolerance = max(Decimal("0.0000000001"), filled * Decimal("0.00000001"))
-                if abs(fill_total - filled) > tolerance:
+                            deduction += cost
+                    if any(str(fee.get("currency") or "") == asset for fee in fees):
+                        order_ids.append(order_id)
+                except (InvalidOperation, TypeError, ValueError, AttributeError, ArithmeticError):
                     return None
-                deduction += fee_total
-                if fee_total > 0:
-                    order_ids.append(order_id)
-            except (InvalidOperation, TypeError, ValueError, AttributeError, ArithmeticError):
-                return None
-            except Exception as exc:
-                logger.warning("Could not verify %s fees for a saved order (%s)", asset, type(exc).__name__)
-                return None
-        return (deduction, order_ids) if deduction > 0 else None
+        return (deduction, sorted(set(order_ids))) if deduction > 0 else None
 
     def _reconcile_verified_fee_asset_mismatch(
         self, asset, reported, expected, baseline, local, tolerances, open_orders,
