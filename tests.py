@@ -2153,6 +2153,34 @@ class TestStateStoreAndPersistence(unittest.TestCase):
 class TestExchangeConnectorAndSecurity(unittest.TestCase):
     """Verifies exchange connector guardrails, live refusal, credential safety, and rate-limiting."""
 
+    def test_binance_private_trade_history_fallback_matches_exact_order(self):
+        connector = object.__new__(ExchangeConnector)
+        connector.config = SimpleNamespace(paper_trading=True, paper_environment="demo")
+        connector._lock_obj = threading.RLock()
+        connector.exchange = Mock()
+        connector.exchange.fetch_order_trades.return_value = []
+        connector.exchange.fetch_my_trades.return_value = [
+            {"id": "fill-1", "order": "123", "symbol": "BTC/USDT", "amount": 0.1},
+            {"id": "other-fill", "order": "456", "symbol": "BTC/USDT", "amount": 0.2},
+        ]
+
+        fills = connector.fetch_order_trades("123", "BTC/USDT")
+
+        self.assertEqual([fill["id"] for fill in fills], ["fill-1"])
+        connector.exchange.fetch_my_trades.assert_called_once_with(
+            "BTC/USDT", None, 1000, {"orderId": "123"}
+        )
+
+    def test_binance_private_trade_history_fallback_rejects_truncated_result(self):
+        connector = object.__new__(ExchangeConnector)
+        connector.config = SimpleNamespace(paper_trading=True, paper_environment="demo")
+        connector._lock_obj = threading.RLock()
+        connector.exchange = Mock()
+        connector.exchange.fetch_order_trades.return_value = []
+        connector.exchange.fetch_my_trades.return_value = [{"order": "123"}] * 1000
+
+        self.assertEqual(connector.fetch_order_trades("123", "BTC/USDT"), [])
+
     def test_client_order_lookup_distinguishes_not_found_from_exchange_failure(self):
         connector = object.__new__(ExchangeConnector)
         connector.exchange = Mock()

@@ -694,15 +694,35 @@ class ExchangeConnector:
         if not order_id or not symbol or self._is_simulated():
             return []
         fetch_fills = getattr(self.exchange, "fetch_order_trades", None)
-        if not callable(fetch_fills):
-            return []
         with self._exchange_lock:
-            try:
-                trades = fetch_fills(str(order_id), symbol)
-                return trades if isinstance(trades, list) else []
-            except ccxt.BaseError as exc:
-                logger.warning("Order fill-fee reconciliation unavailable for %s (%s)", symbol, type(exc).__name__)
+            trades = None
+            if callable(fetch_fills):
+                try:
+                    trades = fetch_fills(str(order_id), symbol)
+                except ccxt.BaseError as exc:
+                    logger.debug("Order-specific fill lookup unavailable for %s (%s); trying account trade history", symbol, type(exc).__name__)
+            if isinstance(trades, list) and trades:
+                return trades
+
+            # Binance Spot exposes private fills through fetch_my_trades rather
+            # than CCXT's optional fetch_order_trades method. Filter server-side
+            # by Binance orderId, then verify the returned order ids again here.
+            fetch_my_trades = getattr(self.exchange, "fetch_my_trades", None)
+            if not callable(fetch_my_trades):
                 return []
+            try:
+                account_trades = fetch_my_trades(symbol, None, 1000, {"orderId": str(order_id)})
+            except ccxt.BaseError as exc:
+                logger.warning("Private trade-history lookup unavailable for %s (%s)", symbol, type(exc).__name__)
+                return []
+            if not isinstance(account_trades, list) or len(account_trades) >= 1000:
+                logger.warning("Private trade-history lookup for %s was incomplete or malformed", symbol)
+                return []
+            matched = [
+                trade for trade in account_trades
+                if isinstance(trade, dict) and str(trade.get("order") or trade.get("orderId") or "") == str(order_id)
+            ]
+            return matched
 
     def get_usdt_balance(self) -> float:
         """Get available USDT balance."""
