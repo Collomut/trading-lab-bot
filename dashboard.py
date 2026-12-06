@@ -1259,7 +1259,6 @@ class WebDashboard:
                 and self.config.exchange.paper_environment == "demo"
                 and not is_fallback_sim
                 and risk._is_halted
-                and not positions
                 and not unresolved_orders
                 and "balance mismatch for configured asset " in str(self.bot._last_account_error or "")
             ),
@@ -1706,7 +1705,7 @@ class WebDashboard:
                 "source": str(details.get("source", ""))[:40],
             }
         if event_type in {"protective_stop_placed", "protective_stop_filled", "protective_stop_cancelled", "partial_entry_fill", "partial_exit_reconciled", "protective_stop_balance_rebased_after_review", "dust_balance_rebased", "verified_asset_fee_reconciled", "demo_asset_balance_rebased_after_review", "demo_asset_balance_reviewed"}:
-            allowed = ("symbol", "asset", "amount", "filled", "remaining", "stop_price", "average", "dust_amount", "baseline_updated", "baseline_was_missing", "unattributed_balance", "accounting_complete", "previous_baseline", "new_baseline", "account_balance", "reported_balance", "difference", "verified_fee_amount", "baseline_fee_amount", "position_fee_amount", "position_symbol", "operator_review", "below_minimum_notional", "entries_remain_paused", "evidence")
+            allowed = ("symbol", "asset", "amount", "filled", "remaining", "stop_price", "average", "dust_amount", "baseline_updated", "baseline_was_missing", "unattributed_balance", "accounting_complete", "previous_baseline", "new_baseline", "account_balance", "expected_balance_before", "tracked_position_balance", "reported_balance", "difference", "verified_fee_amount", "baseline_fee_amount", "position_fee_amount", "position_symbol", "operator_review", "below_minimum_notional", "entries_remain_paused", "positions_preserved", "evidence")
             return {key: str(details[key])[:80] for key in allowed if details.get(key) is not None}
         if event_type == "protective_stop_review_acknowledged":
             return {"message": "Protective-stop review acknowledged after account reconciliation."}

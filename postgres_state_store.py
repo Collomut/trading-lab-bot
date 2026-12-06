@@ -443,7 +443,7 @@ class PostgresStateStore:
                 ON CONFLICT(key) DO UPDATE SET value_json=EXCLUDED.value_json
             """, (key, encoded))
 
-    def review_demo_asset_balance(self, *, asset, expected_baseline, reported_balance, details):
+    def review_demo_asset_balance(self, *, asset, expected_baseline, new_baseline, details):
         """Atomically save an operator-reviewed Demo baseline and its audit event."""
         if not isinstance(asset, str) or not asset.isalnum() or not isinstance(expected_baseline, dict) or not isinstance(details, dict):
             raise ValueError("Invalid Demo balance review")
@@ -456,7 +456,7 @@ class PostgresStateStore:
             if current != expected_baseline:
                 return False
             current = dict(current)
-            current[asset] = str(reported_balance)
+            current[asset] = str(new_baseline)
             conn.execute(
                 "UPDATE bot_private.state SET value_json=%s::jsonb WHERE key='baseline_asset_balances'",
                 (json.dumps(current, allow_nan=False, separators=(",", ":")),),

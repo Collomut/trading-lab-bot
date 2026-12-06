@@ -4213,7 +4213,7 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             ))
             self.assertIn("reported=0.99985", bot._last_account_error)
 
-    def test_operator_review_rebases_only_one_flat_demo_balance_and_keeps_entries_paused(self):
+    def test_operator_review_rebases_one_demo_balance_and_preserves_open_positions(self):
         with TemporaryDirectory() as persistence_dir:
             cfg = BotConfig(dashboard_token="test_token")
             cfg.exchange.paper_trading = True
@@ -4225,12 +4225,20 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
             store = bot.risk_manager.store
             store.write_state("paper_environment", "demo")
-            store.write_state("baseline_asset_balances", {"BTC": "0", "BNB": "1.00005"})
+            store.write_state("baseline_asset_balances", {"BTC": "0", "BNB": "0.50005"})
+            bot.risk_manager.open_position(
+                "BNB/USDT", 500.0, 0.5, route="manual_operator", stop_policy="operator_no_stop",
+                use_take_profit=False,
+            )
+            bot.risk_manager.open_position(
+                "BTC/USDT", 40000.0, 0.01, route="manual_operator", stop_policy="operator_no_stop",
+                use_take_profit=False,
+            )
             bot.risk_manager.halt("Exchange reconciliation failed: balance mismatch for configured asset BNB")
             bot.exchange = Mock()
             bot.exchange.is_fallback_simulated = False
             bot.exchange.fetch_account_snapshot.return_value = (
-                {"total": {"BTC": "0", "BNB": "0.99985", "USDT": "100"}}, []
+                {"total": {"BTC": "0.01", "BNB": "0.99985", "USDT": "100"}}, []
             )
             bot.exchange.exchange.load_markets.return_value = None
             bot.exchange.exchange.precisionMode = 4
@@ -4252,13 +4260,19 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             success, message = bot.review_demo_balance_mismatch("BNB")
 
             self.assertTrue(success, message)
-            self.assertEqual(store.read_state("baseline_asset_balances"), {"BTC": "0", "BNB": "0.99985"})
-            self.assertTrue(bot.risk_manager._is_halted)
+            self.assertEqual(store.read_state("baseline_asset_balances"), {"BTC": "0", "BNB": "0.49985"})
+            self.assertEqual(set(bot.risk_manager.open_positions), {"BNB/USDT", "BTC/USDT"})
+            self.assertEqual(bot.risk_manager.open_positions["BNB/USDT"].amount, 0.5)
+            self.assertEqual(bot.risk_manager.open_positions["BTC/USDT"].amount, 0.01)
+            self.assertFalse(bot.risk_manager._is_halted)
             self.assertEqual(bot.risk_manager.entry_mode(), "EXIT_ONLY")
-            self.assertTrue(RiskManager.is_reviewed_clear_halt(bot.risk_manager._halt_reason))
             events = store.list_events(10)
             self.assertTrue(any(e["event_type"] == "demo_asset_balance_rebased_after_review" for e in events))
             self.assertTrue(any(e["event_type"] == "demo_asset_balance_reviewed" for e in events))
+            rebased = next(e for e in events if e["event_type"] == "demo_asset_balance_rebased_after_review")
+            self.assertEqual(rebased["details"]["tracked_position_balance"], "0.5")
+            self.assertEqual(rebased["details"]["difference"], "-0.00020")
+            self.assertTrue(rebased["details"]["positions_preserved"])
             self.assertIsNotNone(bot._asset_baseline_cutoff("BNB"))
             bot.exchange.place_market_buy.assert_not_called()
             bot.exchange.place_market_sell.assert_not_called()

@@ -165,7 +165,7 @@ class StateStore:
             conn.execute("INSERT INTO state(key,value_json) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json", (key, encoded))
             conn.commit()
 
-    def review_demo_asset_balance(self, *, asset, expected_baseline, reported_balance, details):
+    def review_demo_asset_balance(self, *, asset, expected_baseline, new_baseline, details):
         """Atomically save an operator-reviewed Demo baseline and its audit event."""
         if not isinstance(asset, str) or not asset.isalnum() or not isinstance(expected_baseline, dict) or not isinstance(details, dict):
             raise ValueError("Invalid Demo balance review")
@@ -178,7 +178,7 @@ class StateStore:
                 conn.rollback()
                 return False
             current = dict(current)
-            current[asset] = str(reported_balance)
+            current[asset] = str(new_baseline)
             conn.execute(
                 "UPDATE state SET value_json=? WHERE key='baseline_asset_balances'",
                 (json.dumps(current, allow_nan=False, separators=(",", ":")),),

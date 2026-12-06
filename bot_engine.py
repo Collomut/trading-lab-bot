@@ -2077,17 +2077,23 @@ class TradingBot:
                 # tolerance, so accumulate instead of letting the last pair win.
                 tolerances[base] = tolerances.get(base, Decimal(0)) + step / 2
                 amount_steps[base] = max(amount_steps.get(base, Decimal(0)), step)
+            symbols_by_base = {}
+            for symbol, base in configured.items():
+                symbols_by_base.setdefault(base, []).append(symbol)
             if demo_balance_review_asset is not None:
-                if (not allow_demo_reset_rebaseline and
-                        not (self.config.exchange.paper_trading and self.config.exchange.paper_environment == "demo")):
+                if not (self.config.exchange.paper_trading and self.config.exchange.paper_environment == "demo"):
                     raise ValueError("balance review is available only for Binance Demo")
-                if self.risk_manager.open_positions or self.risk_manager.store.unresolved_orders() or open_orders:
-                    raise ValueError("balance review requires no positions or unresolved orders")
+                if self.risk_manager.store.unresolved_orders() or open_orders:
+                    raise ValueError("balance review requires no unresolved or open exchange orders")
                 mismatches = []
-                for base in set(configured.values()):
+                for base, base_symbols in symbols_by_base.items():
                     actual = Decimal(str(totals.get(base) or 0))
-                    expected_balance = Decimal(str(baseline.get(base, "0")))
-                    if not actual.is_finite() or actual < 0 or not expected_balance.is_finite():
+                    baseline_balance = Decimal(str(baseline.get(base, "0")))
+                    local_balance = sum((Decimal(str(self.risk_manager.open_positions[symbol].amount))
+                                         for symbol in base_symbols if symbol in self.risk_manager.open_positions), Decimal(0))
+                    expected_balance = baseline_balance + local_balance
+                    if (not actual.is_finite() or actual < 0 or not baseline_balance.is_finite()
+                            or baseline_balance < 0 or not local_balance.is_finite() or local_balance < 0):
                         raise ValueError(f"balance review found an invalid {base} balance")
                     if abs(actual - expected_balance) > tolerances[base]:
                         mismatches.append(base)
@@ -2242,9 +2248,6 @@ class TradingBot:
             # closed and keeps trading halted.
             self._reconcile_terminal_filled_order_intents()
             verified_fee_adjustment_applied = False
-            symbols_by_base = {}
-            for symbol, base in configured.items():
-                symbols_by_base.setdefault(base, []).append(symbol)
             for base, base_symbols in symbols_by_base.items():
                 reported = Decimal(str(totals.get(base) or 0))
                 if not reported.is_finite() or reported < 0:
@@ -2280,7 +2283,6 @@ class TradingBot:
                         demo_balance_review_asset == base
                         and self.config.exchange.paper_trading
                         and self.config.exchange.paper_environment == "demo"
-                        and not self.risk_manager.open_positions
                         and not self.risk_manager.store.unresolved_orders()
                         and not open_orders
                     )
@@ -2311,21 +2313,30 @@ class TradingBot:
                     symbol = pending_symbol if may_rebaseline else base_symbols[0]
                     previous = str(baseline.get(base, "0"))
                     if may_review_demo_balance:
+                        local_balance = sum((Decimal(str(self.risk_manager.open_positions[s].amount))
+                                             for s in base_symbols if s in self.risk_manager.open_positions), Decimal(0))
+                        adjusted_baseline = reported - local_balance
+                        if not adjusted_baseline.is_finite() or adjusted_baseline < 0:
+                            raise ValueError(f"reviewed {base} wallet balance is below the tracked position amount")
                         reviewer = getattr(self.risk_manager.store, "review_demo_asset_balance", None)
                         review_details = {
                             "asset": base,
                             "previous_baseline": previous,
                             "account_balance": str(reported),
-                            "difference": str(reported - Decimal(previous)),
+                            "tracked_position_balance": str(local_balance),
+                            "new_baseline": str(adjusted_baseline),
+                            "expected_balance_before": str(expected),
+                            "difference": str(reported - expected),
                             "operator_review": True,
                             "entries_remain_paused": True,
+                            "positions_preserved": True,
                         }
                         if not callable(reviewer) or not reviewer(
                                 asset=base, expected_baseline=dict(baseline),
-                                reported_balance=str(reported), details=review_details):
+                                new_baseline=str(adjusted_baseline), details=review_details):
                             raise ValueError("Demo balance review could not be saved atomically; refresh and retry")
                         baseline = dict(baseline)
-                        baseline[base] = str(reported)
+                        baseline[base] = str(adjusted_baseline)
                     else:
                         baseline = dict(baseline)
                         baseline[base] = str(reported)
@@ -4690,18 +4701,18 @@ class TradingBot:
             mismatch_marker = f"balance mismatch for configured asset {asset}:"
             if mismatch_marker not in str(self._last_account_error or ""):
                 return False, "The selected asset is not the current reconciliation mismatch. Refresh and review again."
-            if self.risk_manager.open_positions or self.risk_manager.store.unresolved_orders():
-                return False, "Review requires no open positions or unresolved order records. No balance was changed."
+            if self.risk_manager.store.unresolved_orders():
+                return False, "Review requires no unresolved order records. No balance was changed."
             self.risk_manager.set_exit_only()
             if not self._reconcile_exchange_state(demo_balance_review_asset=asset):
                 detail = self._last_account_error or self.risk_manager._halt_reason
                 return False, f"Balance review failed; trading remains paused. {detail}"
             self.risk_manager.set_exit_only()
-            self.risk_manager.halt("Demo balance difference reviewed; operator review required before resuming")
             self.risk_manager.store.append_event("demo_asset_balance_reviewed", {
                 "asset": asset, "operator_review": True, "entries_remain_paused": True,
+                "positions_preserved": True,
             })
-            return True, f"{asset} balance difference recorded for Binance Demo. Entries remain paused; no order was sent."
+            return True, f"{asset} balance difference recorded. Positions are unchanged; entries remain paused and no order was sent."
         except Exception as exc:
             logger.exception("Could not review Binance Demo balance difference (%s)", type(exc).__name__)
             return False, "Balance review failed. Trading remains paused; no order was sent. Check Logs for the exact cause."

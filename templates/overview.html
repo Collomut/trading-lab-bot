@@ -1353,7 +1353,7 @@ $('review-demo-balance').addEventListener('click', async () => {
       refreshStatus();
       return;
     }
-    const confirmed = confirm(`Binance Demo shows a different ${asset} balance. Record its current value as the reviewed baseline?\nThis does not verify the cause or change trade P&L. Entries stay paused; no order is sent.`);
+    const confirmed = confirm(`Binance Demo ${asset} balance differs from the saved record. Accept the current balance after accounting for tracked positions?\nPositions and trade P&L stay unchanged. Cause is unverified. Entries stay paused; no order is sent.`);
     if (!confirmed) return;
     $('review-demo-balance').disabled = true;
     $('control-status').textContent = `Checking Binance Demo ${asset} balance; entries stay paused…`;
