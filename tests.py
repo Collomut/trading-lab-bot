@@ -4257,6 +4257,28 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             )
             bot._cycle_lock = threading.Lock()
 
+            original_baseline = store.read_state("baseline_asset_balances")
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0.0101", "BNB": "0.99985", "USDT": "100"}}, []
+            )
+            success, message = bot.review_demo_balance_mismatch("BNB")
+            self.assertFalse(success)
+            self.assertIn("BTC reported=0.0101", message)
+            self.assertEqual(store.read_state("baseline_asset_balances"), original_baseline)
+
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0.01", "BNB": "0.99985", "USDT": "100"}},
+                [{"id": "unexpected-open-order"}],
+            )
+            success, message = bot.review_demo_balance_mismatch("BNB")
+            self.assertFalse(success)
+            self.assertIn("open orders", message)
+            self.assertEqual(store.read_state("baseline_asset_balances"), original_baseline)
+
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BTC": "0.01", "BNB": "0.99985", "USDT": "100"}}, []
+            )
+
             success, message = bot.review_demo_balance_mismatch("BNB")
 
             self.assertTrue(success, message)
@@ -4264,8 +4286,10 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertEqual(set(bot.risk_manager.open_positions), {"BNB/USDT", "BTC/USDT"})
             self.assertEqual(bot.risk_manager.open_positions["BNB/USDT"].amount, 0.5)
             self.assertEqual(bot.risk_manager.open_positions["BTC/USDT"].amount, 0.01)
-            self.assertFalse(bot.risk_manager._is_halted)
+            self.assertTrue(bot.risk_manager._is_halted)
             self.assertEqual(bot.risk_manager.entry_mode(), "EXIT_ONLY")
+            self.assertFalse(bot._last_reconciliation_ok)
+            self.assertIn("full account check", bot._last_account_error)
             events = store.list_events(10)
             self.assertTrue(any(e["event_type"] == "demo_asset_balance_rebased_after_review" for e in events))
             self.assertTrue(any(e["event_type"] == "demo_asset_balance_reviewed" for e in events))

@@ -4688,7 +4688,7 @@ class TradingBot:
             self._cycle_lock.release()
 
     def review_demo_balance_mismatch(self, asset: str) -> tuple[bool, str]:
-        """Record one explicitly reviewed Binance Demo balance difference without sending an order."""
+        """Record one reviewed Demo balance difference without placing an order."""
         if not isinstance(asset, str) or not asset.isalnum() or len(asset) > 16:
             return False, "Select a valid mismatched asset. No order was sent."
         if not self._cycle_lock.acquire(timeout=10):
@@ -4703,19 +4703,114 @@ class TradingBot:
                 return False, "The selected asset is not the current reconciliation mismatch. Refresh and review again."
             if self.risk_manager.store.unresolved_orders():
                 return False, "Review requires no unresolved order records. No balance was changed."
+
+            balance, open_orders = self.exchange.fetch_account_snapshot()
+            if (not isinstance(balance, dict) or not isinstance(balance.get("total"), dict)
+                    or not isinstance(open_orders, list)):
+                return False, "Binance returned an invalid account snapshot. No balance was changed."
+            if open_orders:
+                return False, "Binance still has open orders. Reconcile them before reviewing balances."
+            baseline = self.risk_manager.store.read_state("baseline_asset_balances")
+            if not isinstance(baseline, dict):
+                return False, "The saved account baseline is missing or invalid. No balance was changed."
+            configured = {pair.strip(): pair.strip().split("/")[0]
+                          for pair in self.config.strategy.trading_pairs}
+            if asset not in set(configured.values()):
+                return False, "The selected asset is no longer configured. Refresh the account check."
+
+            self.exchange.exchange.load_markets()
+            symbols_by_base = {}
+            tolerances = {}
+            for symbol, base in configured.items():
+                symbols_by_base.setdefault(base, []).append(symbol)
+                market = self.exchange.exchange.market(symbol)
+                precision = market.get("precision", {}).get("amount")
+                exchange = self.exchange.exchange
+                mode = getattr(exchange, "precisionMode", None)
+                if mode == getattr(exchange, "TICK_SIZE", 4) and precision is not None:
+                    step = Decimal(str(precision))
+                elif mode == getattr(exchange, "DECIMAL_PLACES", 2) and precision is not None:
+                    step = Decimal(1).scaleb(-int(precision))
+                elif mode == getattr(exchange, "SIGNIFICANT_DIGITS", 3) and precision is not None:
+                    reference = Decimal(str(balance["total"].get(base) or 1))
+                    if not reference.is_finite() or reference <= 0:
+                        reference = Decimal("1")
+                    normalized = Decimal(str(self.exchange.amount_to_precision(symbol, reference)))
+                    if not normalized.is_finite() or normalized <= 0 or int(precision) <= 0:
+                        return False, f"Binance amount precision is invalid for {base}. No balance was changed."
+                    step = Decimal(1).scaleb(normalized.adjusted() - int(precision) + 1)
+                else:
+                    return False, f"Binance amount precision is unsupported for {base}. No balance was changed."
+                if not step.is_finite() or step <= 0:
+                    return False, f"Binance amount precision is invalid for {base}. No balance was changed."
+                tolerances[base] = tolerances.get(base, Decimal(0)) + step / 2
+
+            totals = balance["total"]
+            mismatches = {}
+            local_by_base = {}
+            for base, symbols in symbols_by_base.items():
+                try:
+                    reported = Decimal(str(totals.get(base) or 0))
+                    saved = Decimal(str(baseline.get(base, "0")))
+                    local = sum((Decimal(str(self.risk_manager.open_positions[symbol].amount))
+                                 for symbol in symbols if symbol in self.risk_manager.open_positions), Decimal(0))
+                except (InvalidOperation, TypeError, ValueError):
+                    return False, f"Binance {base} balance or saved baseline is invalid. No balance was changed."
+                if (not reported.is_finite() or reported < 0 or not saved.is_finite() or saved < 0
+                        or not local.is_finite() or local < 0):
+                    return False, f"Binance {base} balance or saved baseline is invalid. No balance was changed."
+                local_by_base[base] = local
+                expected = saved + local
+                if abs(reported - expected) > tolerances[base]:
+                    mismatches[base] = (reported, expected, reported - expected)
+            if set(mismatches) != {asset}:
+                detail = ", ".join(
+                    f"{base} reported={reported}; expected={expected}; difference={difference}"
+                    for base, (reported, expected, difference) in sorted(mismatches.items())
+                ) or "no current balance mismatch"
+                return False, (
+                    f"Fresh account check found {detail}. No baseline was changed; "
+                    "review the currently reported mismatch only."
+                )
+            reported, expected, difference = mismatches[asset]
+            new_baseline = reported - local_by_base[asset]
+            if not new_baseline.is_finite() or new_baseline < 0:
+                return False, f"Binance {asset} balance is below the tracked position amount. No balance was changed."
+            reviewer = getattr(self.risk_manager.store, "review_demo_asset_balance", None)
+            review_details = {
+                "asset": asset,
+                "previous_baseline": str(baseline.get(asset, "0")),
+                "account_balance": str(reported),
+                "tracked_position_balance": str(local_by_base[asset]),
+                "expected_balance_before": str(expected),
+                "new_baseline": str(new_baseline),
+                "difference": str(difference),
+                "operator_review": True,
+                "entries_remain_paused": True,
+                "positions_preserved": True,
+            }
+            if not callable(reviewer) or not reviewer(
+                    asset=asset, expected_baseline=dict(baseline),
+                    new_baseline=str(new_baseline), details=review_details):
+                return False, "The saved baseline changed during review. Refresh the account check and retry."
+
             self.risk_manager.set_exit_only()
-            if not self._reconcile_exchange_state(demo_balance_review_asset=asset):
-                detail = self._last_account_error or self.risk_manager._halt_reason
-                return False, f"Balance review failed; trading remains paused. {detail}"
-            self.risk_manager.set_exit_only()
+            self._last_account_balance = balance
+            self._last_reconciliation_ok = False
+            self._last_account_error = (
+                f"Demo {asset} balance baseline reviewed. Run a full account check before resuming."
+            )
             self.risk_manager.store.append_event("demo_asset_balance_reviewed", {
                 "asset": asset, "operator_review": True, "entries_remain_paused": True,
                 "positions_preserved": True,
             })
-            return True, f"{asset} balance difference recorded. Positions are unchanged; entries remain paused and no order was sent."
+            return True, (
+                f"{asset} balance recorded in the dashboard. Binance and positions are unchanged. "
+                "Run a full account check next; entries remain paused and no order was sent."
+            )
         except Exception as exc:
             logger.exception("Could not review Binance Demo balance difference (%s)", type(exc).__name__)
-            return False, "Balance review failed. Trading remains paused; no order was sent. Check Logs for the exact cause."
+            return False, f"Balance review failed ({type(exc).__name__}). Trading remains paused; no order was sent."
         finally:
             self._cycle_lock.release()
 
