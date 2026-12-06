@@ -1343,30 +1343,36 @@ $('review-demo-reset').addEventListener('click', async () => {
 });
 
 $('review-demo-balance').addEventListener('click', async () => {
+  const actionStatus = $('control-action-status');
   try {
     const statusResponse = await fetch('/api/status', { cache: 'no-store' });
-    if (!statusResponse.ok) throw Error('Could not refresh the account status.');
+    if (!statusResponse.ok) throw Error(`Could not refresh the account status (${statusResponse.status}).`);
     const status = await statusResponse.json();
     const asset = status.demo_balance_review_asset;
     if (!status.demo_balance_review_available || !/^[A-Z0-9]{2,16}$/.test(asset || '')) {
-      $('control-status').textContent = 'Refresh the account check; balance review is not available.';
+      actionStatus.hidden = false;
+      actionStatus.textContent = `Balance review unavailable: ${status.manual_resume_block_reason || status.account_issue || 'the account check no longer reports an eligible single-asset mismatch'}.`;
       refreshStatus();
       return;
     }
     const confirmed = confirm(`Binance Demo ${asset} balance differs from the saved record. Accept the current balance after accounting for tracked positions?\nPositions and trade P&L stay unchanged. Cause is unverified. Entries stay paused; no order is sent.`);
     if (!confirmed) return;
     $('review-demo-balance').disabled = true;
-    $('control-status').textContent = `Checking Binance Demo ${asset} balance; entries stay paused…`;
+    actionStatus.hidden = false;
+    actionStatus.textContent = `Checking Binance Demo ${asset} balance; entries stay paused…`;
     const r = await fetch('/api/review-demo-balance', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ balance_review_confirmed: true, asset })
     });
     const result = await r.json();
-    $('control-status').textContent = result.message || 'Demo balance review finished.';
-    if (!r.ok) throw Error(result.message || 'Demo balance review failed');
+    actionStatus.textContent = result.message || (r.ok ? 'Demo balance review finished.' : `Balance review failed (${r.status}).`);
+    actionStatus.dataset.result = r.ok ? 'success' : 'error';
   } catch (e) {
-    $('control-status').textContent = e.message;
+    actionStatus.hidden = false;
+    actionStatus.dataset.result = 'error';
+    actionStatus.textContent = e.message;
   } finally {
+    $('review-demo-balance').disabled = false;
     refreshStatus();
   }
 });
@@ -1483,16 +1489,20 @@ $('run-cycle').addEventListener('click', async () => {
 
 $('reconcile-orders').addEventListener('click', async () => {
   const btn = $('reconcile-orders');
+  const actionStatus = $('control-action-status');
   btn.disabled = true;
-  $('control-status').textContent = 'Checking saved orders and account state. No trade will be placed…';
+  actionStatus.hidden = false;
+  actionStatus.dataset.result = '';
+  actionStatus.textContent = 'Checking saved orders and account state. No trade will be placed…';
   try {
     const r = await fetch('/api/reconcile-orders-only', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
     const d = await r.json().catch(() => ({}));
-    $('control-status').textContent = d.message || 'Order reconciliation needs attention.';
-    if (!r.ok) throw Error(d.message || `Reconciliation needs attention (${r.status})`);
+    actionStatus.textContent = d.message || `Order reconciliation needs attention (${r.status}).`;
+    actionStatus.dataset.result = r.ok ? 'success' : 'error';
     refreshStatus();
   } catch (e) {
-    $('control-status').textContent = e.message;
+    actionStatus.dataset.result = 'error';
+    actionStatus.textContent = e.message;
   } finally {
     btn.disabled = false;
   }
