@@ -1451,8 +1451,21 @@ class TradingBot:
 
     def _asset_baseline_cutoff(self, asset: str):
         """Find the last durable event that set this asset's opening-balance baseline."""
+        marker_types = {
+            "external_close_reconciled", "sell_dust_reconciled", "protective_stop_filled",
+            "protective_stop_balance_rebased_after_review", "dust_balance_rebased",
+            "verified_asset_fee_reconciled", "demo_asset_balance_rebased_after_review",
+            "demo_account_reset_balance_baselined", "paper_environment_changed",
+            "paper_environment_baselined",
+        }
         try:
-            events = self.risk_manager.store.list_events(2000)
+            try:
+                events = self.risk_manager.store.list_events(2000, event_types=marker_types)
+            except TypeError:
+                # Compatibility for small third-party/test stores. Production
+                # stores filter in SQL so high-volume market checks cannot hide
+                # an older, durable balance-baseline marker.
+                events = self.risk_manager.store.list_events(2000)
         except Exception:
             return None
         cutoffs = []
@@ -1514,6 +1527,8 @@ class TradingBot:
         deduction = Decimal("0")
         order_ids = []
         seen_trade_ids = set()
+        base_fill_totals = {}
+        base_fill_fees = {}
         since_ms = int(cutoff.timestamp() * 1000)
         symbols = sorted(set(getattr(self.config.strategy, "trading_pairs", []) or []))
         if not symbols:
@@ -1557,24 +1572,57 @@ class TradingBot:
                     fees = self._order_fee_entries(fill)
                     if not amount.is_finite() or amount <= 0 or not fees:
                         return None
+                    base_fee = Decimal("0")
                     for fee in fees:
                         cost = Decimal(str(fee.get("cost")))
                         currency = str(fee.get("currency") or "")
                         if not currency or not cost.is_finite() or cost < 0:
                             return None
-                        # A trade in the mismatched asset itself changes its
-                        # wallet balance by more than the fee, so fee-only
-                        # attribution is not safe in that case.
-                        if base == asset:
-                            logger.warning("Verified %s fee reconciliation skipped: %s itself traded after the balance baseline",
-                                           asset, asset)
+                        if currency == asset and base == asset:
+                            base_fee += cost
+                    if base == asset:
+                        # A BNB/USDT entry changes the asset balance by the
+                        # fill quantity as well as any commission. It is safe
+                        # to exclude that trade's base fee from the external
+                        # fee deduction only if this exact order is the still
+                        # open tracked position and its net fills match it.
+                        position = self.risk_manager.open_positions.get(symbol)
+                        position_order_id = str(getattr(position, "order_id", "") or "") if position else ""
+                        fill_side = str(fill.get("side") or "").lower()
+                        if (not position or position_order_id != order_id
+                                or (fill_side and fill_side != "buy")):
+                            logger.warning("Verified %s fee reconciliation skipped: untracked %s fill %s changes the asset balance",
+                                           asset, symbol, order_id)
                             return None
-                        if currency == asset:
+                        key = (symbol, order_id)
+                        base_fill_totals[key] = base_fill_totals.get(key, Decimal("0")) + amount
+                        base_fill_fees[key] = base_fill_fees.get(key, Decimal("0")) + base_fee
+                    for fee in fees:
+                        cost = Decimal(str(fee.get("cost")))
+                        currency = str(fee.get("currency") or "")
+                        if not currency or not cost.is_finite() or cost < 0:
+                            return None
+                        if currency == asset and base != asset:
                             deduction += cost
-                    if any(str(fee.get("currency") or "") == asset for fee in fees):
+                    if base != asset and any(str(fee.get("currency") or "") == asset for fee in fees):
                         order_ids.append(order_id)
                 except (InvalidOperation, TypeError, ValueError, AttributeError, ArithmeticError):
                     return None
+        for (symbol, order_id), gross_amount in base_fill_totals.items():
+            position = self.risk_manager.open_positions.get(symbol)
+            if not position:
+                return None
+            try:
+                net_fill = gross_amount - base_fill_fees[(symbol, order_id)]
+                tracked_amount = Decimal(str(position.amount))
+                tolerance = Decimal("0.00000001")
+                if (not net_fill.is_finite() or not tracked_amount.is_finite()
+                        or net_fill <= 0 or abs(net_fill - tracked_amount) > tolerance):
+                    logger.warning("Verified %s fee reconciliation skipped: tracked %s quantity does not match its complete Binance fills",
+                                   asset, symbol)
+                    return None
+            except (InvalidOperation, TypeError, ValueError, ArithmeticError):
+                return None
         return (deduction, sorted(set(order_ids))) if deduction > 0 else None
 
     def _reconcile_verified_fee_asset_mismatch(

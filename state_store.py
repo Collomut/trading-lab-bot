@@ -468,12 +468,18 @@ class StateStore:
                 """)
             conn.commit()
 
-    def list_events(self, limit=100, *, event_type=None, exclude_event_type=None):
+    def list_events(self, limit=100, *, event_type=None, event_types=None, exclude_event_type=None):
         """Return recent audit events; callers must sanitize details before exposing them."""
         limit = max(1, min(int(limit), 2000))
         where = ""
         params = []
-        if event_type is not None:
+        if event_types is not None:
+            types = sorted({str(item) for item in event_types if item})
+            if not types:
+                return []
+            where = f" WHERE event_type IN ({','.join('?' for _ in types)})"
+            params.extend(types)
+        elif event_type is not None:
             where = " WHERE event_type=?"
             params.append(event_type)
         elif exclude_event_type is not None:

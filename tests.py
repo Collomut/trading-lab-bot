@@ -4104,11 +4104,20 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.exchange.exchange.market.side_effect = lambda symbol: {"precision": {"amount": 0.00000001}}
             bot.exchange.amount_to_precision.side_effect = lambda symbol, amount: format(Decimal(str(amount)).quantize(Decimal("0.00000001")), "f")
             fill_timestamp = int(datetime.now(timezone.utc).timestamp() * 1000) + 1000
-            bot.exchange.fetch_my_trades_since.side_effect = lambda symbol, since, limit: ([{
+            bnb_entry_fill = {
+                "id": "bnb-entry-trade", "order": "bnb-entry", "symbol": "BNB/USDT",
+                "side": "buy", "timestamp": fill_timestamp, "amount": "1.0008",
+                "fees": [{"currency": "BNB", "cost": "0.0008"}],
+            }
+            btc_fee_fill = {
                 "id": "trade-1", "order": "btc-fee-1", "symbol": "BTC/USDT",
+                "side": "buy",
                 "timestamp": fill_timestamp, "amount": "0.01",
                 "fees": [{"currency": "BNB", "cost": "0.0001"}],
-            }] if symbol == "BTC/USDT" else [])
+            }
+            bot.exchange.fetch_my_trades_since.side_effect = lambda symbol, since, limit: {
+                "BNB/USDT": [bnb_entry_fill], "BTC/USDT": [btc_fee_fill],
+            }[symbol]
             bot._last_reconciliation_ok = False
             bot._cycle_lock = threading.Lock()
 
@@ -4139,6 +4148,65 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         cutoff = bot._asset_baseline_cutoff("BNB")
 
         self.assertEqual(cutoff, datetime(2026, 12, 5, 12, 34, 56, tzinfo=timezone.utc))
+
+    def test_asset_fee_baseline_cutoff_survives_high_volume_market_events(self):
+        with TemporaryDirectory() as persistence_dir:
+            store = RiskManager(RiskConfig(), persistence_dir=persistence_dir).store
+            store.append_event("demo_account_reset_balance_baselined", {
+                "new_baseline": {"BNB": "0"},
+            })
+            conn = store._connect()
+            try:
+                conn.executemany(
+                    "INSERT INTO audit_events(event_type,details_json) VALUES(?,?)",
+                    [("market_check", '{"symbol":"BTC/USDT"}') for _ in range(2050)],
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            bot = object.__new__(TradingBot)
+            bot.risk_manager = SimpleNamespace(store=store)
+
+            cutoff = bot._asset_baseline_cutoff("BNB")
+
+            self.assertIsNotNone(cutoff)
+            self.assertEqual(len(store.list_events(2000, event_types={"demo_account_reset_balance_baselined"})), 1)
+
+    def test_verified_bnb_fee_reconciliation_accepts_only_tracked_base_buy(self):
+        bot = object.__new__(TradingBot)
+        bot.config = SimpleNamespace(strategy=SimpleNamespace(trading_pairs=["BNB/USDT", "BTC/USDT"]))
+        cutoff = datetime(2026, 12, 4, tzinfo=timezone.utc)
+        position = SimpleNamespace(order_id="tracked-bnb-buy", amount=0.98026425)
+        bot.risk_manager = SimpleNamespace(
+            store=Mock(), open_positions={"BNB/USDT": position},
+        )
+        bot.risk_manager.store.list_events.return_value = [{
+            "event_type": "demo_account_reset_balance_baselined",
+            "details": {"new_baseline": {"BNB": "0"}},
+            "created_at": cutoff.isoformat(),
+        }]
+        bnb_fill = {
+            "id": "bnb-trade-1", "order": "tracked-bnb-buy", "symbol": "BNB/USDT",
+            "side": "buy", "timestamp": int((cutoff.timestamp() + 60) * 1000), "amount": "0.981",
+            "fees": [{"currency": "BNB", "cost": "0.00073575"}],
+        }
+        fee_fill = {
+            "id": "btc-trade-1", "order": "btc-buy", "symbol": "BTC/USDT",
+            "side": "buy", "timestamp": int((cutoff.timestamp() + 120) * 1000), "amount": "0.001",
+            "fees": [{"currency": "BNB", "cost": "0.00064158"}],
+        }
+        bot.exchange = SimpleNamespace(fetch_my_trades_since=Mock(side_effect=lambda symbol, *_: {
+            "BNB/USDT": [bnb_fill], "BTC/USDT": [fee_fill],
+        }[symbol]))
+
+        verified = bot._verified_fee_asset_deduction_since_baseline("BNB")
+
+        self.assertEqual(verified, (Decimal("0.00064158"), ["btc-buy"]))
+        position.amount = 0.98026423
+        self.assertIsNone(bot._verified_fee_asset_deduction_since_baseline("BNB"))
+        position.amount = 0.98026425
+        bnb_fill["order"] = "untracked-bnb-buy"
+        self.assertIsNone(bot._verified_fee_asset_deduction_since_baseline("BNB"))
 
     def test_asset_fee_baseline_cutoff_ignores_untrusted_existing_baseline_marker(self):
         bot = object.__new__(TradingBot)
