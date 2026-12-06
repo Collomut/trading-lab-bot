@@ -3293,6 +3293,34 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         self.assertIn("2×ATR target", rendered)
         self.assertNotIn("Testnet target", rendered)
 
+    def test_status_log_handles_ema36_position_without_take_profit_price(self):
+        bot = object.__new__(TradingBot)
+        bot.config = SimpleNamespace(
+            exchange=SimpleNamespace(paper_trading=True, paper_environment="demo"),
+            risk=SimpleNamespace(max_open_positions=3),
+        )
+        bot.exchange = Mock()
+        bot.exchange.get_usdt_balance.return_value = 1000.0
+        bot.exchange.get_current_price.return_value = 95.0
+        bot.exchange.is_fallback_simulated = False
+        position = SimpleNamespace(
+            entry_price=100.0,
+            stop_loss_price=90.0,
+            take_profit_price=None,
+            exit_policy="ema36_signal",
+            break_even_activated=False,
+            unrealized_pnl=Mock(return_value=-5.0),
+            unrealized_pnl_pct=Mock(return_value=-5.0),
+        )
+        bot.risk_manager = SimpleNamespace(open_positions={"BTC/USDT": position})
+        bot._cycle_count = 1
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            bot.print_status()
+
+        self.assertIn("EMA36 close exit", output.getvalue())
+
     def test_dynamic_profile_executes_candidate_only_after_router_selects_it(self):
         bot = object.__new__(TradingBot)
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - 3_600_000
