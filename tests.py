@@ -4208,6 +4208,38 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         bnb_fill["order"] = "untracked-bnb-buy"
         self.assertIsNone(bot._verified_fee_asset_deduction_since_baseline("BNB"))
 
+    def test_verified_fee_balance_adjustment_preserves_wallet_precision_not_order_step(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(strategy=SimpleNamespace(trading_pairs=["BNB/USDT", "BTC/USDT"]))
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            store = bot.risk_manager.store
+            store.write_state("baseline_asset_balances", {"BNB": "0.00005"})
+            store.append_event("external_close_reconciled", {"symbol": "BNB/USDT"})
+            bot.risk_manager.open_position(
+                "BNB/USDT", 500.0, 1.0, order_id="bnb-entry",
+                route="manual_operator", stop_policy="operator_no_stop",
+            )
+            bot.exchange = SimpleNamespace(
+                fetch_my_trades_since=Mock(side_effect=lambda symbol, *_: [{
+                    "id": "btc-fee-trade", "order": "btc-entry", "symbol": "BTC/USDT",
+                    "side": "buy", "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000) + 1000,
+                    "amount": "0.01", "fees": [{"currency": "BNB", "cost": "0.0001"}],
+                }] if symbol == "BTC/USDT" else []),
+                amount_to_precision=Mock(return_value="1.000"),
+            )
+            baseline = {"BNB": "0.00005"}
+
+            adjusted, fee = bot._reconcile_verified_fee_asset_mismatch(
+                "BNB", Decimal("0.99995"), Decimal("1.00005"), baseline,
+                Decimal("1.0"), {"BNB": Decimal("0.00000001")}, [],
+            )
+
+            self.assertTrue(adjusted)
+            self.assertEqual(fee, Decimal("0.0001"))
+            self.assertEqual(bot.risk_manager.open_positions["BNB/USDT"].amount, 0.99995)
+            bot.exchange.amount_to_precision.assert_not_called()
+
     def test_asset_fee_baseline_cutoff_ignores_untrusted_existing_baseline_marker(self):
         bot = object.__new__(TradingBot)
         bot.risk_manager = SimpleNamespace(store=Mock())

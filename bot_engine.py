@@ -1666,9 +1666,15 @@ class TradingBot:
                 amount_after_raw = amount_before - from_position
                 if not amount_before.is_finite() or amount_after_raw <= 0:
                     return False, fee_amount
-                amount_after = Decimal(str(self.exchange.amount_to_precision(position_symbol, amount_after_raw)))
-                if (not amount_after.is_finite() or amount_after <= 0
-                        or abs(amount_after - amount_after_raw) > tolerances[asset]):
+                # The saved position is an inventory ledger, not an order
+                # request. Binance's LOT_SIZE precision may be coarser than
+                # fee-denominated wallet balances (e.g. BNB commissions leave
+                # 8 decimal places while the sell order step is 0.001). Keep
+                # the exact verified wallet quantity here; order placement
+                # rounds separately and any unsellable remainder is handled
+                # by the existing dust reconciliation path.
+                amount_after = amount_after_raw
+                if not amount_after.is_finite() or amount_after <= 0:
                     return False, fee_amount
                 position.amount = float(amount_after)
                 position.accounting_complete = False
