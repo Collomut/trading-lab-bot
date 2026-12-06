@@ -968,11 +968,23 @@ class WebDashboard:
             except Exception as e:
                 # Exchange/network exceptions may contain signed URLs or API
                 # metadata. Log the class only; endpoint handlers expose safe
-                # actionable messages where appropriate.
+                # actionable messages where appropriate. Include only the final
+                # source location so worker faults can be diagnosed without
+                # logging exception text or request/account data.
                 self._worker_state = "degraded"
                 self._worker_last_cycle_ok = False
                 self._worker_last_error = type(e).__name__
-                logger.error("Error in continuous background loop (%s)", type(e).__name__)
+                tb = e.__traceback__
+                while tb is not None and tb.tb_next is not None:
+                    tb = tb.tb_next
+                source = (
+                    f"{Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}"
+                    if tb is not None else "unknown"
+                )
+                logger.error(
+                    "Error in continuous background loop (%s at %s)",
+                    type(e).__name__, source,
+                )
 
             await asyncio.sleep(interval)
 
