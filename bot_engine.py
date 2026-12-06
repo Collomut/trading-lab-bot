@@ -3905,7 +3905,8 @@ class TradingBot:
                 be_tag = " [BREAK-EVEN]" if pos.break_even_activated else ""
                 target = ("EMA72 close exit" if pos.exit_policy == "ema72_signal"
                           else "EMA36 close exit" if pos.exit_policy == "ema36_signal"
-                          else f"${pos.take_profit_price:,.2f} (2×ATR target)" if pos.exit_policy == "downtrend_rsi_recovery"
+                          else f"${pos.take_profit_price:,.2f} (2×ATR target)" if pos.exit_policy == "downtrend_rsi_recovery" and pos.take_profit_price is not None
+                          else "No target · manual close" if pos.take_profit_price is None
                           else f"${pos.take_profit_price:,.2f}")
                 print(
                     f"    {emoji} {symbol}: ${pos.entry_price:,.2f} → "
