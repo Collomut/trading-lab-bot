@@ -970,6 +970,9 @@ class WebDashboard:
                 pos_dict["unrealized_pnl_pct"] = None
                 pos_dict["estimated_net_pnl"] = None
                 pos_dict["estimated_net_pnl_pct"] = None
+                pos_dict["indicative_net_pnl"] = None
+                pos_dict["indicative_net_pnl_pct"] = None
+                pos_dict["pnl_review_required"] = not bool(getattr(pos, "accounting_complete", True))
                 pos_dict["estimated_exit_fee"] = None
                 pos_dict["estimated_exit_fee_rate"] = 0.001
                 pos_dict["max_loss_dollars"] = round(abs(pos.entry_price - pos.stop_loss_price) * pos.amount, 2)
@@ -985,8 +988,16 @@ class WebDashboard:
                 entry_fee_quote = max(0.0, float(getattr(pos, "entry_fee_quote", 0.0) or 0.0))
                 estimated_exit_fee = cur_p * pos.amount * ESTIMATED_TAKER_FEE_RATE
                 accounting_complete = bool(getattr(pos, "accounting_complete", True))
+                # Preserve strict accounting status for realized/reconciled
+                # figures, while still showing an explicitly provisional live
+                # estimate for an open position whose fees need review.
+                indicative_net_pnl = pos_pnl - entry_fee_quote - estimated_exit_fee
+                indicative_net_pnl_pct = (
+                    indicative_net_pnl / (pos.entry_price * pos.amount) * 100
+                    if pos.entry_price > 0 and pos.amount > 0 else None
+                )
                 estimated_net_pnl = (
-                    pos_pnl - entry_fee_quote - estimated_exit_fee
+                    indicative_net_pnl
                     if accounting_complete else None
                 )
                 estimated_net_pnl_pct = (
@@ -1001,6 +1012,9 @@ class WebDashboard:
                 pos_dict["unrealized_pnl_pct"] = round(pos_pnl_pct, 2)
                 pos_dict["estimated_net_pnl"] = round(estimated_net_pnl, 2) if estimated_net_pnl is not None else None
                 pos_dict["estimated_net_pnl_pct"] = round(estimated_net_pnl_pct, 2) if estimated_net_pnl_pct is not None else None
+                pos_dict["indicative_net_pnl"] = round(indicative_net_pnl, 2)
+                pos_dict["indicative_net_pnl_pct"] = round(indicative_net_pnl_pct, 2) if indicative_net_pnl_pct is not None else None
+                pos_dict["pnl_review_required"] = not accounting_complete
                 pos_dict["estimated_exit_fee"] = round(estimated_exit_fee, 4)
                 pos_dict["estimated_exit_fee_rate"] = ESTIMATED_TAKER_FEE_RATE
                 pos_dict["max_loss_dollars"] = round(abs(pos.entry_price - pos.stop_loss_price) * pos.amount, 2)

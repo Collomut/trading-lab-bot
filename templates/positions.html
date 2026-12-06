@@ -27,7 +27,7 @@
       <div><div class="eyebrow">Portfolio</div><h1>Open positions</h1></div>
       <div class="status"><span id="dot" class="dot"></span><span id="state" data-skeleton aria-busy="true">Loading…</span></div>
     </header>
-    <p class="help">Review the estimated net result, then close a position at market whenever you choose. Exchange-hosted stops stay in place until the close is submitted. Estimates include the recorded entry fee and an estimated 0.1% sell fee; the actual fill can differ.</p>
+    <p class="help">Review the estimated net result, then close a position at market whenever you choose. Exchange-hosted stops stay in place until the close is submitted. Estimates include the recorded entry fee and an estimated 0.1% sell fee; the actual fill can differ. “Review pending” estimates are indicative only.</p>
     <p id="close-status" class="help" aria-live="polite"></p>
     <div id="positions" class="table-wrap positions-table"><div class="empty" data-skeleton aria-busy="true">Loading…</div></div>
     <footer>Estimated net P&amp;L is not a guaranteed exit value; it excludes market slippage and may not match your fee tier. <a href="/terms#position">Position definitions</a></footer>
@@ -123,10 +123,11 @@
             cell(row, Number(position.amount).toPrecision(7));
             cell(row, priceText(position.entry_price));
             cell(row, priceText(position.current_price));
-            const result = position.estimated_net_pnl;
-            const resultPct = position.estimated_net_pnl_pct;
-            const resultLabel = `${money(result)}${resultPct === null || resultPct === undefined ? '' : ` (${Number(resultPct).toFixed(2)}%)`}`;
-            cell(row, resultLabel, result >= 0 ? 'positive' : 'negative');
+            const reviewPending = position.pnl_review_required === true;
+            const result = reviewPending ? position.indicative_net_pnl : position.estimated_net_pnl;
+            const resultPct = reviewPending ? position.indicative_net_pnl_pct : position.estimated_net_pnl_pct;
+            const resultLabel = `${reviewPending && result !== null && result !== undefined ? '~' : ''}${money(result)}${resultPct === null || resultPct === undefined ? '' : ` (${Number(resultPct).toFixed(2)}%)`}${reviewPending && result !== null && result !== undefined ? ' · Review pending' : ''}`;
+            cell(row, resultLabel, result === null || result === undefined ? '' : result >= 0 ? 'positive' : 'negative');
             cell(row, position.stop_policy === 'operator_no_stop' ? 'None · manual monitoring' : priceText(position.stop_loss_price));
             cell(row, position.take_profit_price === null
               ? (position.exit_policy === 'ema36_signal' ? 'EMA36 close' : 'EMA72 close')

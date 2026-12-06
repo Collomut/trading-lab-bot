@@ -203,8 +203,11 @@
   $('desk-close').addEventListener('click',async()=>{
     const symbol=$('desk-symbol').value,position=(status?.positions||{})[symbol];
     if(!symbol||!position||!status?.manual_close_available)return;
-    const estimated=position.estimated_net_pnl==null?'Unavailable':money(position.estimated_net_pnl);
-    const estimatePct=position.estimated_net_pnl_pct==null?'':` (${Number(position.estimated_net_pnl_pct).toFixed(2)}%)`;
+    const reviewPending=position.pnl_review_required===true;
+    const estimateValue=reviewPending?position.indicative_net_pnl:position.estimated_net_pnl;
+    const estimatePercent=reviewPending?position.indicative_net_pnl_pct:position.estimated_net_pnl_pct;
+    const estimated=estimateValue==null?'Unavailable':`${reviewPending?'~':''}${money(estimateValue)}${reviewPending?' · fee review pending':''}`;
+    const estimatePct=estimatePercent==null?'':` (${Number(estimatePercent).toFixed(2)}%)`;
     if(!confirm(`Close full ${symbol} position at market?\nEstimated net: ${estimated}${estimatePct}\nFinal result may differ. Demo sell will be recorded in Logs.`))return;
     const btn=$('desk-close'),out=$('desk-order-status');btn.disabled=true;out.textContent=`Checking the account and submitting a market close for ${symbol}…`;
     try{
