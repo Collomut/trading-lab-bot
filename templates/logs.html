@@ -25,7 +25,7 @@
     <div><div class="eyebrow">Bot activity</div><h1>Decision &amp; safety log</h1></div>
     <div class="status"><span id="log-dot" class="dot"></span><span id="log-state" data-skeleton aria-busy="true">Loading activity…</span></div>
   </header>
-  <p class="intro">Review market checks, orders, and safety events. The log refreshes automatically.</p>
+  <p class="intro">Review trading activity, sign-ins, and dashboard actions.</p>
   <section class="card log-summary-card" aria-labelledby="log-summary-title">
     <div class="log-summary-head"><div><div class="eyebrow">Rolling 24 hours</div><h2 id="log-summary-title">Why no trade?</h2></div><span id="log-summary-window" class="summary-window" data-skeleton aria-busy="true">Loading…</span></div>
     <div class="log-summary-grid">
@@ -62,6 +62,13 @@
   let events=[];
   let activeFilter='all';
   const eventNames={
+    dashboard_login_success:'Dashboard sign-in',
+    dashboard_login_failed:'Dashboard sign-in failed',
+    dashboard_login_throttled:'Sign-in attempts limited',
+    dashboard_logout:'Dashboard signed out',
+    dashboard_action:'Dashboard action',
+    dashboard_page_view:'Dashboard page viewed',
+    dashboard_access_denied:'Dashboard access denied',
     worker_started:'Bot worker started',
     risk_halt:'Trading safety halt',
     notification_delivery:'Email alert status',
@@ -185,7 +192,7 @@
     }else if(e.type==='risk_equity_basis_migrated'){
       badgeText=d.legacy_equity_halt_cleared?'Old halt cleared':'Halt retained';
       badgeTone=d.legacy_equity_halt_cleared?'is-buy':'is-wait';
-    }else if(e.type==='risk_halt'||e.type==='analysis_error'||e.type==='market_data_issue'||e.type==='reconciliation_failed'||(e.type==='notification_delivery'&&d.status==='failed')){
+    }else if(e.type==='dashboard_login_failed'||e.type==='dashboard_login_throttled'||e.type==='dashboard_access_denied'||e.type==='risk_halt'||e.type==='analysis_error'||e.type==='market_data_issue'||e.type==='reconciliation_failed'||(e.type==='notification_delivery'&&d.status==='failed')){
       badgeTone='is-alert';
     }else if(e.type==='notification_delivery'&&['accepted_by_provider','accepted_by_smtp'].includes(d.status)){
       badgeTone='is-buy';
@@ -198,6 +205,16 @@
     when.textContent=Number.isNaN(date.getTime())?'Time unavailable':date.toLocaleString();
     heading.append(when);card.append(heading);
     addBadge(card,badgeText,badgeTone);
+
+    if(e.type.startsWith('dashboard_')){
+      const actor=`${d.actor_id||readable(d.actor_role||'anonymous')} · session ${d.session_ref||'unavailable'}`;
+      appendText(card,'p','log-reason',actor);
+      if(d.path)appendText(card,'p','log-reason',`${d.method||'GET'} ${d.path} · response ${d.response_status??'unknown'}`);
+      if(d.action)appendText(card,'p','log-reason',`${readable(d.action)}${d.side?` · ${String(d.side).toUpperCase()}`:''}${d.symbol?` · ${d.symbol}`:''}${d.amount?` · amount ${d.amount}`:''}${typeof d.use_stop_loss==='boolean'?` · stop loss ${d.use_stop_loss?'on':'off'}`:''}`);
+      if(d.client_ip)appendText(card,'p','log-reason',`Network address ${d.client_ip}`);
+      if(d.user_agent)appendText(card,'p','log-reason',`Browser ${d.user_agent}`);
+      if(d.reason)appendText(card,'p','log-reason',`Reason ${readableReason(d.reason)}`);
+    }
 
     if(e.type==='market_check'){
       if(d.reason)appendText(card,'p','log-reason',readableReason(d.reason));

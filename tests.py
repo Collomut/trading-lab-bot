@@ -45,7 +45,7 @@ for _k in (
     "PAPER_TRADING", "PAPER_ENVIRONMENT", "FALLBACK_TO_SIMULATION", "ALLOW_LIVE_TRADING",
     "LIVE_API_KEY", "LIVE_API_SECRET",
     "DASHBOARD_HOST", "RAILWAY_ENVIRONMENT", "RAILWAY_PUBLIC_DOMAIN", "RAILWAY_PROJECT_ID",
-    "LOG_LEVEL", "LOG_FILE",
+    "LOG_LEVEL", "LOG_FILE", "LIVE_ACCESS_TOKEN",
 ):
     os.environ.pop(_k, None)
 import threading
@@ -7172,7 +7172,7 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             "/live", "/live/trade-desk", "/live/positions", "/live/orders", "/live/activity",
             "/live/account", "/api/live/status", "/api/live/orders", "/api/live/positions", "/api/live/activity",
         )
-        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token", "LIVE_ACCESS_TOKEN": "live-token"}):
             for path in paths:
                 method = "POST" if path == "/api/live/orders" else "GET"
                 request = make_mocked_request(
@@ -7181,6 +7181,113 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
                 response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
                 self.assertEqual(response.status, 403, path)
                 self.assertNotIn("must not be reached", response.text)
+
+    def test_admin_has_full_demo_and_live_access_while_viewer_stays_limited(self):
+        from dashboard import dashboard_auth
+
+        async def endpoint(request):
+            return web.Response(text=request.get("dashboard_role", "missing"))
+
+        env = {
+            "DASHBOARD_TOKEN": "owner-token",
+            "DASHBOARD_VIEWER_TOKEN": "viewer-token",
+            "LIVE_ACCESS_TOKEN": "ignored-legacy-live-token",
+        }
+        for role in ("operator", "viewer"):
+            session_id = _issue_dashboard_session(role)
+            request = make_mocked_request(
+                "GET", "/live", headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={session_id}"}
+            )
+            with patch.dict(os.environ, env):
+                response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
+            if role == "operator":
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.text, "operator")
+                dashboard_request = make_mocked_request(
+                    "GET", "/", headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={session_id}"}
+                )
+                with patch.dict(os.environ, env):
+                    dashboard_response = _run_immediate_async_handler(dashboard_auth(dashboard_request, endpoint))
+                self.assertEqual(dashboard_response.status, 200)
+            else:
+                self.assertEqual(response.status, 403, role)
+
+        for token, expected_status in (("owner-token", 200), ("viewer-token", 403)):
+            request = make_mocked_request("GET", "/live", headers={"Host": "localhost:8080", "X-Dashboard-Token": token})
+            with patch.dict(os.environ, env):
+                response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
+            self.assertEqual(response.status, expected_status, token)
+            if token == "owner-token":
+                self.assertEqual(response.text, "operator")
+
+    def test_duplicate_access_tokens_fail_closed_and_audit_log_is_allowlisted(self):
+        from dashboard import _actor_for_access_token, _role_for_access_token
+
+        with patch.dict(os.environ, {
+            "DASHBOARD_TOKEN": "same-token",
+            "DASHBOARD_VIEWER_TOKEN": "same-token",
+            "LIVE_ACCESS_TOKEN": "ignored-legacy-live-token",
+        }):
+            self.assertIsNone(_role_for_access_token("same-token"))
+            self.assertIsNone(_role_for_access_token("ignored-legacy-live-token"))
+
+        with patch.dict(os.environ, {
+            "DASHBOARD_TOKEN": "owner-token",
+            "DASHBOARD_VIEWER_TOKEN": "shared-viewer-token",
+            "DASHBOARD_VIEWER_TOKEN_FRIEND1": "friend-one-token",
+            "LIVE_ACCESS_TOKEN": "ignored-legacy-live-token",
+        }):
+            self.assertEqual(_role_for_access_token("friend-one-token"), "viewer")
+            self.assertEqual(_actor_for_access_token("friend-one-token"), "viewer:friend1")
+            self.assertEqual(_actor_for_access_token("shared-viewer-token"), "viewer-shared")
+
+        safe = self.dashboard._safe_log_details("dashboard_action", {
+            "actor_role": "operator", "actor_id": "owner", "session_ref": "ab12", "client_ip": "127.0.0.1",
+            "user_agent": "browser", "path": "/api/live/orders", "method": "POST",
+            "response_status": 200, "token": "must-not-appear", "body": {"secret": "hidden"},
+        })
+        self.assertEqual(safe["actor_role"], "operator")
+        self.assertEqual(safe["actor_id"], "owner")
+        self.assertNotIn("token", safe)
+        self.assertNotIn("body", safe)
+
+    def test_authenticated_actions_write_actor_and_result_without_credentials(self):
+        from dashboard import dashboard_auth
+
+        session_id = _issue_dashboard_session("operator")
+        request = make_mocked_request(
+            "POST", "/api/test-action?private=query",
+            headers={
+                "Host": "localhost:8080", "Origin": "http://localhost:8080",
+                "Cookie": f"dashboard_session={session_id}",
+                "User-Agent": "Audit test browser",
+            },
+            app=self.dashboard.app,
+        )
+        request["dashboard_audit_action"] = {
+            "action": "live_manual_order", "symbol": "BTC/USDT", "side": "buy",
+            "amount": "20.5", "use_stop_loss": True,
+        }
+
+        async def endpoint(_request):
+            return web.Response(status=202)
+
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "owner-token"}):
+            response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
+        self.assertEqual(response.status, 202)
+        events = self.dashboard.bot.risk_manager.store.list_events(100, event_type="dashboard_action")
+        self.assertTrue(events)
+        details = events[0]["details"]
+        self.assertEqual(details["actor_role"], "operator")
+        self.assertEqual(details["path"], "/api/test-action")
+        self.assertEqual(details["response_status"], 202)
+        self.assertEqual(details["action"], "live_manual_order")
+        self.assertEqual(details["symbol"], "BTC/USDT")
+        self.assertEqual(details["side"], "buy")
+        self.assertEqual(details["amount"], "20.5")
+        self.assertTrue(details["use_stop_loss"])
+        self.assertNotIn("private=query", json.dumps(events))
+        self.assertNotIn(session_id, json.dumps(events))
 
     def test_live_workspace_page_is_operator_only_and_has_no_bot_navigation(self):
         class Request(dict):
@@ -7192,7 +7299,7 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertIn('data-live-view="trade-desk"', response.text)
         self.assertIn('data-live-panel="trade-desk"', response.text)
-        self.assertIn('class="live-back-link" href="/">Dashboard', response.text)
+        self.assertIn('class="live-back-link" href="/live">Live overview', response.text)
         self.assertNotIn("Separate manual workspace", response.text)
         self.assertNotIn("Bot workspace", response.text)
         self.assertNotIn('href="/positions"', response.text)
@@ -7252,7 +7359,7 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertIn("No order was sent", payload["message"])
         self.dashboard.bot.exchange.create_order.assert_not_called()
 
-    def test_operator_pages_have_live_switch_but_viewer_pages_do_not(self):
+    def test_dashboard_owner_and_viewer_pages_do_not_link_into_live(self):
         from dashboard import dashboard_auth
 
         operator_session = _issue_dashboard_session("operator")
@@ -7779,7 +7886,7 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         self.assertIn("needs_(\\d+)_closed_hourly_candles_received_(\\d+)", logs_page)
         self.assertIn("Donchian breakout · EMA 72", strategy_page)
         self.assertIn("paper_environment_changed:'Paper account changed'", logs_page)
-        self.assertIn("Enter your private dashboard access token", LOGIN_HTML)
+        self.assertIn("Sign in with the admin token or the read-only viewer token.", LOGIN_HTML)
         self.assertNotIn("DASHBOARD_TOKEN", LOGIN_HTML)
         self.assertIn('data-theme-toggle', LOGIN_HTML)
         self.assertIn('/assets/app.js?v=m8', LOGIN_HTML)

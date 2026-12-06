@@ -39,7 +39,7 @@ _SESSION_COOKIE = "dashboard_session"
 _SECURE_SESSION_COOKIE = "__Host-dashboard_session"
 _SESSION_TTL_SECONDS = 30 * 60
 _SESSION_ABSOLUTE_TTL_SECONDS = 12 * 60 * 60
-_DASHBOARD_SESSIONS: dict[str, tuple[str, int, int]] = {}
+_DASHBOARD_SESSIONS: dict[str, tuple[str, str, int, int]] = {}
 
 
 LOGIN_HTML = """<!doctype html>
@@ -63,7 +63,7 @@ LOGIN_HTML = """<!doctype html>
     <div class="eyebrow" style="margin-bottom: 6px;">Secure Access</div>
     <h1 style="font-size: 24px; margin-bottom: 12px;">Sign in to Trading Lab</h1>
     <p class="intro" style="font-size: 13px; margin-bottom: 20px;">
-      Enter your private dashboard access token.
+      Sign in with the admin token or the read-only viewer token.
     </p>
     <form method="POST" action="/api/login" id="login-form">
       <div style="margin-bottom: 16px;">
@@ -111,11 +111,11 @@ def _session_digest(session_id: str) -> str:
     return hashlib.sha256(session_id.encode("ascii", errors="ignore")).hexdigest()
 
 
-def _issue_dashboard_session(role: str, *, now: int | None = None) -> str:
+def _issue_dashboard_session(role: str, actor_id: str | None = None, *, now: int | None = None) -> str:
     if role not in {"operator", "viewer"}:
         raise ValueError("Unsupported dashboard role")
     current = int(time.time()) if now is None else int(now)
-    for old_id, (_, idle_expiry, absolute_expiry) in list(_DASHBOARD_SESSIONS.items()):
+    for old_id, (_, _, idle_expiry, absolute_expiry) in list(_DASHBOARD_SESSIONS.items()):
         if idle_expiry <= current or absolute_expiry <= current:
             _DASHBOARD_SESSIONS.pop(old_id, None)
     # One deployment replica is configured. Keeping only a bounded number of
@@ -125,6 +125,7 @@ def _issue_dashboard_session(role: str, *, now: int | None = None) -> str:
     session_id = secrets.token_urlsafe(32)
     _DASHBOARD_SESSIONS[_session_digest(session_id)] = (
         role,
+        str(actor_id or role)[:48],
         current + _SESSION_TTL_SECONDS,
         current + _SESSION_ABSOLUTE_TTL_SECONDS,
     )
@@ -138,7 +139,7 @@ def _dashboard_session_role(cookie_value: str, *, now: int | None = None) -> str
     entry = _DASHBOARD_SESSIONS.get(_session_digest(cookie_value))
     if entry is None:
         return None
-    role, idle_expires, absolute_expires = entry
+    role, actor_id, idle_expires, absolute_expires = entry
     if idle_expires <= current or absolute_expires <= current:
         _DASHBOARD_SESSIONS.pop(_session_digest(cookie_value), None)
         return None
@@ -147,10 +148,21 @@ def _dashboard_session_role(cookie_value: str, *, now: int | None = None) -> str
     # session-only and is discarded when the browser session ends.
     _DASHBOARD_SESSIONS[_session_digest(cookie_value)] = (
         role,
+        actor_id,
         min(current + _SESSION_TTL_SECONDS, absolute_expires),
         absolute_expires,
     )
     return role if role in {"operator", "viewer"} else None
+
+
+def _dashboard_session_actor(cookie_value: str, *, now: int | None = None) -> str | None:
+    if not isinstance(cookie_value, str) or len(cookie_value) > 128:
+        return None
+    current = int(time.time()) if now is None else int(now)
+    entry = _DASHBOARD_SESSIONS.get(_session_digest(cookie_value))
+    if entry is None or entry[2] <= current or entry[3] <= current:
+        return None
+    return entry[1]
 
 
 def _revoke_dashboard_session(session_id: str) -> None:
@@ -193,13 +205,68 @@ def _dashboard_role(request) -> str | None:
     if role:
         return role
     presented = _provided_dashboard_token(request)
-    owner = os.getenv("DASHBOARD_TOKEN", "")
-    viewer = os.getenv("DASHBOARD_VIEWER_TOKEN", "")
-    if owner and hmac.compare_digest(presented, owner):
-        return "operator"
-    if viewer and hmac.compare_digest(presented, viewer):
-        return "viewer"
-    return None
+    return _role_for_access_token(presented)
+
+
+def _role_for_access_token(presented: str) -> str | None:
+    """Resolve distinct access tokens; reject any token shared across roles."""
+    if not presented:
+        return None
+    matches = [role for role, token, _actor in _configured_access_credentials() if token and hmac.compare_digest(presented, token)]
+    # Ambiguous credentials are unsafe: a viewer token must never inherit a
+    # higher role because it happens to equal another configured token.
+    return matches[0] if len(matches) == 1 else None
+
+
+def _configured_access_credentials() -> list[tuple[str, str, str]]:
+    configured = [
+        ("operator", os.getenv("DASHBOARD_TOKEN", ""), "owner"),
+        ("viewer", os.getenv("DASHBOARD_VIEWER_TOKEN", ""), "viewer-shared"),
+    ]
+    prefix = "DASHBOARD_VIEWER_TOKEN_"
+    for name, value in os.environ.items():
+        if name.startswith(prefix) and value:
+            viewer_name = name[len(prefix):]
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,32}", viewer_name):
+                configured.append(("viewer", value, f"viewer:{viewer_name.lower()}"))
+    return configured
+
+
+def _actor_for_access_token(presented: str) -> str | None:
+    if not presented:
+        return None
+    matches = [actor for _role, token, actor in _configured_access_credentials() if token and hmac.compare_digest(presented, token)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _is_live_access_path(path: str) -> bool:
+    return path == "/live" or path.startswith("/live/") or path.startswith("/api/live/")
+
+
+def _append_dashboard_audit(request, event_type: str, details: dict) -> None:
+    """Persist compact access audit data without request bodies or credentials."""
+    try:
+        bot = request.app.get("bot") if hasattr(request.app, "get") else None
+        if bot is None:
+            return
+        store = bot.risk_manager.store
+        store.append_event(event_type, details)
+    except Exception:
+        # Security events also go to process logs if the durable event store is
+        # unavailable. Never include tokens, cookies, bodies, or query strings.
+        logger.exception("Dashboard security audit persistence failed (%s)", event_type)
+
+
+def _dashboard_actor_details(request, role: str | None = None) -> dict:
+    session_id = _request_session_id(request)
+    actor_id = _dashboard_session_actor(session_id) if session_id else _actor_for_access_token(_provided_dashboard_token(request))
+    return {
+        "actor_role": role or request.get("dashboard_role") or "anonymous",
+        "actor_id": actor_id or "anonymous",
+        "session_ref": _session_digest(session_id)[:16] if session_id else "header-auth",
+        "client_ip": str(getattr(request, "remote", None) or "unknown")[:64],
+        "user_agent": str(request.headers.get("User-Agent", ""))[:256],
+    }
 
 
 def verify_token(request, token: str) -> bool:
@@ -208,8 +275,10 @@ def verify_token(request, token: str) -> bool:
         return False
     role = _dashboard_role(request)
     if role:
-        configured = os.getenv("DASHBOARD_TOKEN" if role == "operator" else "DASHBOARD_VIEWER_TOKEN", "")
-        return bool(configured and hmac.compare_digest(configured, token))
+        return any(
+            configured_role == role and configured and hmac.compare_digest(configured, token)
+            for configured_role, configured, _actor in _configured_access_credentials()
+        )
     presented = _provided_dashboard_token(request)
     return bool(presented and hmac.compare_digest(presented, token))
 
@@ -321,7 +390,11 @@ async def dashboard_auth(request, handler):
 
 
 async def _dashboard_auth_request(request, handler, nonce: str):
-    token = os.getenv("DASHBOARD_TOKEN", "")
+    credentials = _configured_access_credentials()
+    dashboard_access_configured = any(
+        role in {"operator", "viewer"} and configured
+        for role, configured, _actor in credentials
+    )
     path = request.path
     # These are the only unauthenticated routes: login, static login assets,
     # and Railway's minimal process-liveness probe. Glossary and readiness are private.
@@ -331,11 +404,16 @@ async def _dashboard_auth_request(request, handler, nonce: str):
             return web.Response(status=405, headers={"Allow": "POST"})
         return await handler(request)
 
-    if not token:
+    live_path = _is_live_access_path(path)
+    if not dashboard_access_configured:
         return web.json_response({"error": "Dashboard access is disabled because its access token is not configured"}, status=503)
 
     role = _dashboard_role(request)
     if not role:
+        if path.startswith("/api/") or _provided_dashboard_token(request):
+            details = _dashboard_actor_details(request)
+            details.update({"path": path[:160], "method": request.method, "response_status": 401 if path.startswith("/api/") else 200})
+            _append_dashboard_audit(request, "dashboard_access_denied", details)
         if path.startswith("/api/"):
             return web.json_response({"error": "Unauthorized: a valid dashboard access token is required"}, status=401)
         error = "Invalid access token." if request.query.get("error") == "1" else ""
@@ -344,16 +422,58 @@ async def _dashboard_auth_request(request, handler, nonce: str):
         return web.Response(text=html, content_type="text/html", status=200)
 
     request["dashboard_role"] = role
+    if live_path and role == "viewer":
+        response = web.json_response({"error": "Live access is available to the admin account only."}, status=403) if path.startswith("/api/") else web.Response(text="Live access is available to the admin account only.", status=403)
+        details = _dashboard_actor_details(request, role)
+        details.update({"path": path[:160], "method": request.method, "response_status": 403})
+        _append_dashboard_audit(request, "dashboard_access_denied", details)
+        return response
     if role == "viewer":
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            details = _dashboard_actor_details(request, role)
+            details.update({"path": path[:160], "method": request.method, "response_status": 403})
+            _append_dashboard_audit(request, "dashboard_access_denied", details)
             return web.json_response({"error": "Viewer access is read-only."}, status=403)
         allowed_viewer_paths = {"/", "/logs", "/strategy", "/terms", "/logout", "/api/status", "/api/logs", "/api/candles"}
         if path not in allowed_viewer_paths:
+            details = _dashboard_actor_details(request, role)
+            details.update({"path": path[:160], "method": request.method, "response_status": 403})
+            _append_dashboard_audit(request, "dashboard_access_denied", details)
             return web.Response(text="This page contains private account or trade details and is available to the account owner only.", status=403, content_type="text/plain")
 
     if request.method not in {"GET", "HEAD", "OPTIONS"} and _request_session_id(request) and not _is_same_origin(request):
+        details = _dashboard_actor_details(request, role)
+        details.update({"path": path[:160], "method": request.method, "response_status": 403})
+        _append_dashboard_audit(request, "dashboard_access_denied", details)
         return web.json_response({"error": "Same-origin request required"}, status=403)
-    return await handler(request)
+    def audit_action(response_status: int) -> None:
+        details = _dashboard_actor_details(request, role)
+        details.update({"path": path[:160], "method": request.method, "response_status": response_status})
+        action_details = request.get("dashboard_audit_action")
+        if isinstance(action_details, dict):
+            for key in ("action", "symbol", "side", "amount", "use_stop_loss"):
+                value = action_details.get(key)
+                if isinstance(value, (str, bool, int, float)):
+                    details[key] = str(value)[:48] if not isinstance(value, bool) else value
+        _append_dashboard_audit(request, "dashboard_action", details)
+
+    try:
+        response = await handler(request)
+    except web.HTTPException as exc:
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            audit_action(exc.status)
+        raise
+    except Exception:
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            audit_action(500)
+        raise
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        audit_action(getattr(response, "status", 200))
+    elif request.method == "GET" and not path.startswith(("/api/", "/assets/")) and path != "/health/liveness":
+        details = _dashboard_actor_details(request, role)
+        details.update({"path": path[:160], "method": request.method, "response_status": getattr(response, "status", 200)})
+        _append_dashboard_audit(request, "dashboard_page_view", details)
+    return response
 
 
 def dashboard_bind_host():
@@ -648,6 +768,13 @@ class WebDashboard:
             return web.json_response({"success": False, "message": "Choose a market and refresh the order form. No order was sent."}, status=400)
         if not isinstance(use_stop_loss, bool):
             return web.json_response({"success": False, "message": "Choose whether to use a protective stop. No order was sent."}, status=400)
+        request["dashboard_audit_action"] = {
+            "action": "live_manual_order",
+            "symbol": symbol,
+            "side": side.lower(),
+            "amount": amount if isinstance(amount, (str, int, float)) else "invalid",
+            "use_stop_loss": use_stop_loss,
+        }
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(
             None,
@@ -673,12 +800,13 @@ class WebDashboard:
         page = page.replace("<body>", f'<body data-dashboard-role="{role}">', 1)
         page = page.replace("</div></nav>", '<a class="session-logout" href="/logout">Log out</a></div></nav>', 1)
         if role == "operator":
-            page = page.replace(
-                '<button class="theme-toggle"',
-                '<a class="nav-link workspace-switch" href="/live" data-live-switch>Live</a>'
-                '<button class="theme-toggle"',
-                1,
-            )
+            if 'href="/live"' not in page:
+                page = page.replace(
+                    '<button class="theme-toggle"',
+                    '<a class="nav-link workspace-switch" href="/live" data-live-switch>Live</a>'
+                    '<button class="theme-toggle"',
+                    1,
+                )
             if 'href="/analytics"' not in page:
                 page = page.replace(
                     '<button class="theme-toggle"',
@@ -857,9 +985,7 @@ class WebDashboard:
         return _request_is_secure(request)
 
     async def handle_login(self, request):
-        token = os.getenv("DASHBOARD_TOKEN", "")
-        viewer_token = os.getenv("DASHBOARD_VIEWER_TOKEN", "")
-        if not token:
+        if not any(token for _role, token, _actor in _configured_access_credentials() if token):
             raise web.HTTPServiceUnavailable(text="Dashboard access is disabled because its access token is not configured")
         now = time.monotonic()
         ip = request.remote or "unknown"
@@ -870,38 +996,51 @@ class WebDashboard:
             else:
                 _LOGIN_FAILURES.pop(stale_ip, None)
         if len(_LOGIN_FAILURES) >= 10_000 and ip not in _LOGIN_FAILURES:
+            _append_dashboard_audit(request, "dashboard_login_throttled", _dashboard_actor_details(request))
             return web.Response(text="Too many login attempts; try again later", status=429)
         failures = [stamp for stamp in _LOGIN_FAILURES.get(ip, []) if now - stamp < _LOGIN_WINDOW_SECONDS]
         _LOGIN_FAILURES[ip] = failures
         if len(failures) >= _LOGIN_MAX_FAILURES:
+            _append_dashboard_audit(request, "dashboard_login_throttled", _dashboard_actor_details(request))
             raise web.HTTPTooManyRequests(text="Too many login attempts; try again later")
         if (request.headers.get("Origin") or request.headers.get("Referer")) and not _is_same_origin(request):
+            details = _dashboard_actor_details(request)
+            details["reason"] = "origin_rejected"
+            _append_dashboard_audit(request, "dashboard_login_failed", details)
             return web.Response(text="Sign-in request origin was not accepted.", status=403)
         data = await request.post()
         submitted = data.get("token", "").strip()
-        role = None
-        if token and hmac.compare_digest(submitted, token):
-            role = "operator"
-        elif viewer_token and hmac.compare_digest(submitted, viewer_token):
-            role = "viewer"
+        role = _role_for_access_token(submitted)
         if role:
             _LOGIN_FAILURES.pop(ip, None)
             resp = web.HTTPFound("/")
             try:
-                session_id = _issue_dashboard_session(role)
+                actor_id = _actor_for_access_token(submitted) or role
+                session_id = _issue_dashboard_session(role, actor_id)
             except ValueError:
                 raise web.HTTPServiceUnavailable(text="Dashboard sign-in is temporarily unavailable")
+            audit = _dashboard_actor_details(request, role)
+            audit.update({"actor_id": actor_id, "session_ref": _session_digest(session_id)[:16], "path": "/api/login", "method": "POST"})
+            _append_dashboard_audit(request, "dashboard_login_success", audit)
             secure = self._secure_cookie(request)
             resp.set_cookie(_session_cookie_name(request), session_id, path="/", httponly=True, secure=secure, samesite="Strict")
             resp.del_cookie("dashboard_token", path="/")
             return resp
         failures.append(now)
         _LOGIN_FAILURES[ip] = failures
+        details = _dashboard_actor_details(request)
+        details["reason"] = "invalid_or_ambiguous_token"
+        _append_dashboard_audit(request, "dashboard_login_failed", details)
         return web.HTTPFound("/?error=1")
 
     async def handle_logout(self, request):
         resp = web.HTTPFound("/")
-        _revoke_dashboard_session(_request_session_id(request))
+        session_id = _request_session_id(request)
+        role = _dashboard_session_role(session_id)
+        details = _dashboard_actor_details(request, role)
+        details.update({"path": "/logout", "method": "GET"})
+        _append_dashboard_audit(request, "dashboard_logout", details)
+        _revoke_dashboard_session(session_id)
         resp.del_cookie(_SESSION_COOKIE, path="/")
         resp.del_cookie(_SECURE_SESSION_COOKIE, path="/", secure=True)
         resp.del_cookie("dashboard_token", path="/")
@@ -1575,6 +1714,25 @@ class WebDashboard:
     def _safe_log_details(event_type, details):
         """Allowlist only display-safe fields; never expose raw order responses or reset snapshots."""
         details = details if isinstance(details, dict) else {}
+        if event_type in {
+            "dashboard_login_success", "dashboard_login_failed", "dashboard_login_throttled",
+            "dashboard_logout", "dashboard_action", "dashboard_page_view", "dashboard_access_denied",
+        }:
+            safe = {}
+            for key, max_len in (
+                ("actor_role", 24), ("actor_id", 48), ("session_ref", 24), ("client_ip", 64),
+                ("user_agent", 256), ("path", 160), ("method", 12), ("reason", 64),
+                ("action", 48), ("symbol", 32), ("side", 8), ("amount", 48),
+            ):
+                value = details.get(key)
+                if isinstance(value, str):
+                    safe[key] = value[:max_len]
+            status = details.get("response_status")
+            if isinstance(status, int):
+                safe["response_status"] = status
+            if isinstance(details.get("use_stop_loss"), bool):
+                safe["use_stop_loss"] = details["use_stop_loss"]
+            return safe
         if event_type == "market_check":
             indicators = details.get("indicators", {})
             indicators = indicators if isinstance(indicators, dict) else {}
