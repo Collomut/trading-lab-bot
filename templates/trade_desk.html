@@ -196,7 +196,17 @@
     const confirmed=confirm(`Buy ${symbol} on Binance Demo?\n${sizeText}\n${stopText}\n${targetText}\n${signalText}\nDemo funds only. Fees and price movement apply.`);
     if(!confirmed)return;
     const btn=$('desk-buy'),out=$('desk-order-status');btn.disabled=true;out.textContent=`Checking account and submitting Demo buy for ${symbol}…`;
-    try{const payload={symbol,confirmed:true,use_stop_loss:useStopLoss,use_take_profit:useTakeProfit,require_bot_buy_signal:requireBotSignal,request_id:crypto.randomUUID().replaceAll('-','')};if(custom)payload.custom_quote_amount=quoteAmount;const r=await fetch('/api/manual-demo-buy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();out.textContent=d.message||(r.ok?'Demo order completed.':'Order request failed.');out.className='help '+(d.success?'positive':'negative');await refreshStatus();await loadCandles();}
+    try{
+      const payload={symbol,confirmed:true,use_stop_loss:useStopLoss,use_take_profit:useTakeProfit,require_bot_buy_signal:requireBotSignal,allow_correlated_manual:false,request_id:crypto.randomUUID().replaceAll('-','')};if(custom)payload.custom_quote_amount=quoteAmount;
+      const submit=async()=>{const r=await fetch('/api/manual-demo-buy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});return r.json();};
+      let d=await submit();
+      if(d.requires_correlated_confirmation){
+        const proceed=confirm(`${d.message}\n\nBuy anyway on Binance Demo? These markets may fall together. This accepts correlated exposure for this order only; account, cash, sizing, and position limits still apply.`);
+        if(proceed){payload.allow_correlated_manual=true;out.textContent='Rechecking safeguards and submitting the confirmed Demo buy…';d=await submit();}
+        else{d={...d,success:false,message:'No order was sent. Correlated exposure was not accepted.'};}
+      }
+      out.textContent=d.message||(d.success?'Demo order completed.':'Order request failed.');out.className='help '+(d.success?'positive':'negative');await refreshStatus();await loadCandles();
+    }
     catch(error){out.textContent=error instanceof TypeError?'Connection lost before the order result arrived. Check Logs and Binance Demo order history before retrying.':`Order response failed (${error.name}). Check Logs and Binance Demo order history before retrying.`;out.className='help negative';}
     finally{await refreshStatus();}
   });

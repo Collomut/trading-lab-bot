@@ -2771,6 +2771,7 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
                 self.assertEqual(signal.signal, Signal.BUY)
                 self.assertTrue(signal.indicators["manual_operator"])
                 self.assertEqual(signal.indicators["route"], "manual_operator")
+                self.assertTrue(signal.indicators["allow_correlated_manual"])
                 self.assertIn("dashboard-manual-buy:", decision_key)
                 position = bot.risk_manager.open_position(
                     signal.symbol, 100.0, 1.0, order_id="demo-buy-1", route="manual_operator"
@@ -2779,12 +2780,14 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
 
             bot._handle_buy_signal = Mock(side_effect=simulate_entry)
             result = bot.manual_demo_buy(
-                "BTC/USDT", "0123456789abcdef0123456789abcdef", require_bot_buy_signal=True
+                "BTC/USDT", "0123456789abcdef0123456789abcdef", require_bot_buy_signal=True,
+                allow_correlated_manual=True,
             )
 
             self.assertTrue(result["success"])
             self.assertTrue(result["stop_protected"])
             self.assertTrue(result["bot_buy_signal_required"])
+            self.assertFalse(result["correlated_exposure_override"])
             self.assertEqual(bot.risk_manager.open_positions["BTC/USDT"].route, "manual_operator")
             bot._reconcile_exchange_state.assert_called_once_with()
             bot._handle_buy_signal.assert_called_once()
@@ -5194,6 +5197,66 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             events = rm.store.list_events(event_type="rolling_drawdown_halt_review_acknowledged")
             self.assertEqual(len(events), 1)
 
+    def test_correlated_exposure_confirmation_is_one_order_manual_demo_only(self):
+        with TemporaryDirectory() as persistence_dir:
+            cfg = BotConfig(dashboard_token="test_token")
+            cfg.strategy.name = "combined"
+            bot = object.__new__(TradingBot)
+            bot.config = cfg
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot.exchange = Mock()
+            bot.exchange.get_usdt_balance.return_value = 10000.0
+            bot._bot_managed_equity = Mock(return_value=10000.0)
+            bot._submit_market_order = Mock()
+            bot._has_correlated_open_position = Mock(return_value=(
+                True, "BTC/USDT is highly correlated with open position BNB/USDT (0.85)"
+            ))
+
+            with patch.object(bot.risk_manager, "can_open_position", return_value=(True, "")):
+                manual = TradeSignal(Signal.BUY, "BTC/USDT", 1.0, "Manual", {
+                    "manual_operator": True, "allow_correlated_manual": False,
+                })
+                bot._handle_buy_signal(manual)
+                self.assertTrue(manual.indicators["manual_correlation_confirmation_required"])
+                self.assertIn("highly correlated", manual.indicators["manual_block_reason"])
+                bot._submit_market_order.assert_not_called()
+
+                accepted = TradeSignal(Signal.BUY, "BTC/USDT", 0.4, "Manual", {
+                    "manual_operator": True, "allow_correlated_manual": True,
+                })
+                bot._handle_buy_signal(accepted)
+                self.assertTrue(accepted.indicators["correlated_exposure_override_applied"])
+                self.assertIn("confidence", accepted.indicators["manual_block_reason"])
+                bot._submit_market_order.assert_not_called()
+
+                bot_signal = TradeSignal(Signal.BUY, "BTC/USDT", 1.0, "Bot", {
+                    "allow_correlated_manual": True,
+                })
+                bot._handle_buy_signal(bot_signal)
+                bot._submit_market_order.assert_not_called()
+
+    def test_correlated_exposure_override_does_not_allow_missing_correlation_data(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = BotConfig(dashboard_token="test_token")
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot.exchange = Mock()
+            bot.exchange.get_usdt_balance.return_value = 10000.0
+            bot._bot_managed_equity = Mock(return_value=10000.0)
+            bot._has_correlated_open_position = Mock(return_value=(
+                True, "Correlation data unavailable for BTC/USDT and BNB/USDT"
+            ))
+            signal = TradeSignal(Signal.BUY, "BTC/USDT", 1.0, "Manual", {
+                "manual_operator": True, "allow_correlated_manual": True,
+            })
+            with patch.object(bot.risk_manager, "can_open_position", return_value=(True, "")):
+                bot._handle_buy_signal(signal)
+            self.assertEqual(
+                signal.indicators["manual_block_reason"],
+                "Correlation data unavailable for BTC/USDT and BNB/USDT",
+            )
+            self.assertNotIn("correlated_exposure_override_applied", signal.indicators)
+
     def test_buy_signal_prefers_managed_equity_risk_basis(self):
         with TemporaryDirectory() as persistence_dir:
             cfg = BotConfig(dashboard_token="test_token")
@@ -6952,6 +7015,7 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             "symbol": "BTC/USDT", "request_id": "a" * 32,
             "confirmed": True, "use_stop_loss": True,
             "use_take_profit": False, "require_bot_buy_signal": False,
+            "allow_correlated_manual": True,
         }
         request = _run_immediate_async_handler(make_request(valid_payload))
         self.dashboard.bot.manual_demo_buy = Mock(return_value={"success": True, "message": "ok"})
@@ -6962,7 +7026,8 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             with patch("dashboard.asyncio.get_running_loop", return_value=InlineLoop()):
                 response = _run_immediate_async_handler(self.dashboard.handle_manual_demo_buy(request))
         self.assertEqual(response.status, 200)
-        self.assertEqual(self.dashboard.bot.manual_demo_buy.call_args.args[-1], False)
+        self.assertEqual(self.dashboard.bot.manual_demo_buy.call_args.args[5], False)
+        self.assertEqual(self.dashboard.bot.manual_demo_buy.call_args.args[6], True)
 
         invalid_payload = {**valid_payload, "use_take_profit": "false"}
         request = _run_immediate_async_handler(make_request(invalid_payload))
@@ -7822,6 +7887,10 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         self.assertIn("app-monitored; it is not an exchange order", engine)
         self.assertIn('id="desk-require-bot-signal" type="checkbox"', trade_desk)
         self.assertIn("require_bot_buy_signal:requireBotSignal", trade_desk)
+        self.assertIn("allow_correlated_manual:false", trade_desk)
+        self.assertIn("requires_correlated_confirmation", trade_desk)
+        self.assertIn("allow_correlated_manual=true", trade_desk)
+        self.assertIn("correlated exposure for this order only", trade_desk)
         self.assertIn("Take-profit is off. The position stays open", trade_desk)
         self.assertIn("use_stop_loss:useStopLoss", trade_desk)
         self.assertIn("operator-managed Demo position", engine)

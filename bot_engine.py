@@ -2989,9 +2989,20 @@ class TradingBot:
             return block_manual(str(reason))
 
         correlated, correlation_reason = self._has_correlated_open_position(symbol)
-        if correlated:
+        override_measured_correlation = (
+            is_manual_operator
+            and indicators.get("allow_correlated_manual") is True
+            and str(correlation_reason).startswith(f"{symbol} is highly correlated with open position ")
+        )
+        if correlated and not override_measured_correlation:
             logger.info("⏸ Trade blocked for %s: %s", symbol, correlation_reason)
+            if (is_manual_operator
+                    and str(correlation_reason).startswith(f"{symbol} is highly correlated with open position ")):
+                indicators["manual_correlation_confirmation_required"] = True
             return block_manual(str(correlation_reason))
+        if override_measured_correlation:
+            indicators["correlated_exposure_override_applied"] = True
+            logger.warning("Operator accepted correlated exposure for one Demo manual buy: %s", correlation_reason)
 
         # Confidence check
         if signal.confidence < 0.5:
@@ -3587,7 +3598,7 @@ class TradingBot:
     def manual_demo_buy(
         self, symbol: str, request_id: str, use_stop_loss: bool = True,
         require_bot_buy_signal: bool = False, custom_quote_amount: float | None = None,
-        use_take_profit: bool = True,
+        use_take_profit: bool = True, allow_correlated_manual: bool = False,
     ) -> dict:
         """Open one operator-requested Demo position through normal risk and fill handling."""
         allowed_symbols = {pair.strip() for pair in self.config.strategy.trading_pairs}
@@ -3606,6 +3617,8 @@ class TradingBot:
             return {"success": False, "message": "Choose whether this Demo position should use a take-profit target."}
         if not isinstance(require_bot_buy_signal, bool):
             return {"success": False, "message": "Choose whether the active strategy must confirm a BUY."}
+        if not isinstance(allow_correlated_manual, bool):
+            return {"success": False, "message": "Confirm correlated exposure for this Demo buy."}
         if custom_quote_amount is not None:
             try:
                 custom_quote_amount = Decimal(str(custom_quote_amount))
@@ -3673,13 +3686,18 @@ class TradingBot:
                 {"manual_operator": True, "strategy": "manual_demo", "route": "manual_operator",
                  "use_stop_loss": use_stop_loss, "require_bot_buy_signal": require_bot_buy_signal,
                  "use_take_profit": use_take_profit,
+                 "allow_correlated_manual": allow_correlated_manual,
                  "manual_custom_quote_amount": str(custom_quote_amount) if custom_quote_amount is not None else None},
             )
             self._handle_buy_signal(signal, decision_key=decision_key)
             position = risk.open_positions.get(symbol)
             if not position:
+                correlation_confirmation_required = bool(
+                    signal.indicators.get("manual_correlation_confirmation_required")
+                )
                 return {
                     "success": False,
+                    "requires_correlated_confirmation": correlation_confirmation_required,
                     "message": signal.indicators.get("manual_block_reason") or risk._halt_reason or "Order blocked: a risk or execution check failed. Open Logs for the failed check.",
                 }
             details = {
@@ -3696,6 +3714,7 @@ class TradingBot:
                 "bot_buy_signal_required": require_bot_buy_signal,
                 "requested_quote_amount": float(custom_quote_amount) if custom_quote_amount is not None else None,
                 "filled_quote_amount": round(position.entry_price * position.amount + position.entry_fee_quote, 2),
+                "correlated_exposure_override": bool(signal.indicators.get("correlated_exposure_override_applied")),
             }
             try:
                 risk.store.append_event("manual_demo_buy_completed", details)
@@ -3723,6 +3742,8 @@ class TradingBot:
                 message += " Take-profit is off; monitor the position and close it manually."
             else:
                 message += f" Take-profit at {position.take_profit_price:.8g} is app-monitored; it is not an exchange order."
+            if details["correlated_exposure_override"]:
+                message += " Correlated exposure accepted for this Demo buy only."
             return {
                 "success": True,
                 **details,
