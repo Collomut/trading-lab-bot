@@ -7346,6 +7346,65 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertNotIn("private=query", json.dumps(events))
         self.assertNotIn(session_id, json.dumps(events))
 
+    def test_access_audit_feed_is_separate_from_bot_activity_feed(self):
+        store = Mock()
+        now = datetime.now(timezone.utc).isoformat()
+        login_event = {
+            "id": 3, "event_type": "dashboard_login_success", "created_at": now,
+            "details": {"actor_role": "operator", "actor_id": "owner", "path": "/api/login",
+                        "response_status": 200, "token": "must-not-leak"},
+        }
+        action_event = {
+            "id": 2, "event_type": "dashboard_action", "created_at": now,
+            "details": {"actor_role": "operator", "actor_id": "owner", "action": "manual_order",
+                        "path": "/api/manual", "method": "POST", "response_status": 200},
+        }
+        bot_event = {"id": 1, "event_type": "risk_halt", "created_at": now,
+                     "details": {"reason": "safety halt"}}
+
+        def list_events(limit=100, *, event_type=None, event_types=None, exclude_event_type=None):
+            if event_type == "dashboard_login_success":
+                return [login_event]
+            if event_type == "dashboard_action":
+                return [action_event]
+            if event_type == "market_check":
+                return []
+            if exclude_event_type == "market_check":
+                return [login_event, action_event, bot_event]
+            return []
+
+        store.list_events.side_effect = list_events
+        self.dashboard.bot.risk_manager.store = store
+        request = SimpleNamespace(
+            query={}, dashboard_role="operator",
+            get=lambda key, default=None: "operator" if key == "dashboard_role" else default,
+        )
+
+        access_response = _run_immediate_async_handler(self.dashboard.handle_access_logs_api(request))
+        bot_response = _run_immediate_async_handler(self.dashboard.handle_logs_api(request))
+        access_events = json.loads(access_response.text)["events"]
+        bot_events = json.loads(bot_response.text)["events"]
+
+        self.assertEqual({event["type"] for event in access_events}, {"dashboard_login_success", "dashboard_action"})
+        self.assertEqual({event["type"] for event in bot_events}, {"risk_halt"})
+        self.assertNotIn("token", json.dumps(access_events))
+
+    def test_viewer_cannot_open_access_logs_page_or_api(self):
+        from dashboard import dashboard_auth
+
+        async def endpoint(_request):
+            return web.Response(text="should not be reached")
+
+        session_id = _issue_dashboard_session("viewer")
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token", "DASHBOARD_VIEWER_TOKEN": "viewer-token"}):
+            for path in ("/access-logs", "/api/access-logs"):
+                request = make_mocked_request(
+                    "GET", path,
+                    headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={session_id}"},
+                )
+                response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
+                self.assertEqual(response.status, 403, path)
+
     def test_live_workspace_page_is_operator_only_and_has_no_bot_navigation(self):
         class Request(dict):
             match_info = {"view": "trade-desk"}
@@ -7530,10 +7589,16 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertIn('<body data-dashboard-role="viewer">', response.text)
         self.assertIn('class="viewer-access-banner">Viewer access</div>', response.text)
         self.assertIn('class="session-logout" href="/logout"', response.text)
+        self.assertNotIn('href="/access-logs"', response.text)
         self.assertIn("no-store", response.headers["Cache-Control"])
         stylesheet = (Path("templates") / "app.css").read_text(encoding="utf-8")
         for path in ("/trade-desk", "/positions", "/history", "/experiments"):
             self.assertIn(f'body[data-dashboard-role="viewer"] .nav-link[href="{path}"]', stylesheet)
+
+    def test_operator_navigation_includes_separate_access_logs(self):
+        request = {"dashboard_role": "operator", "csp_nonce": "test-nonce"}
+        response = _run_immediate_async_handler(self.dashboard.handle_logs(request))
+        self.assertIn('href="/access-logs">Access logs</a>', response.text)
 
     def test_logged_out_dashboard_exposes_only_login_and_liveness(self):
         from dashboard import dashboard_auth

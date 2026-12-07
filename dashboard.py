@@ -40,6 +40,10 @@ _SECURE_SESSION_COOKIE = "__Host-dashboard_session"
 _SESSION_TTL_SECONDS = 30 * 60
 _SESSION_ABSOLUTE_TTL_SECONDS = 12 * 60 * 60
 _DASHBOARD_SESSIONS: dict[str, tuple[str, str, int, int]] = {}
+DASHBOARD_AUDIT_EVENT_TYPES = {
+    "dashboard_login_success", "dashboard_login_failed", "dashboard_login_throttled",
+    "dashboard_logout", "dashboard_action", "dashboard_page_view", "dashboard_access_denied",
+}
 
 
 LOGIN_HTML = """<!doctype html>
@@ -536,6 +540,8 @@ class WebDashboard:
         self.app.router.add_get('/analytics', self.handle_analytics)
         self.app.router.add_get('/api/analytics', self.handle_analytics_api)
         self.app.router.add_get('/logs', self.handle_logs)
+        self.app.router.add_get('/access-logs', self.handle_access_logs)
+        self.app.router.add_get('/api/access-logs', self.handle_access_logs_api)
         self.app.router.add_get('/strategy', self.handle_strategy)
         self.app.router.add_get('/trade-desk', self.handle_trade_desk)
         self.app.router.add_get('/experiments', self.handle_experiments)
@@ -581,6 +587,9 @@ class WebDashboard:
 
     async def handle_logs(self, request):
         return await self._serve_page("logs.html", request)
+
+    async def handle_access_logs(self, request):
+        return await self._serve_page("access_logs.html", request)
 
     async def handle_strategy(self, request):
         return await self._serve_page("strategy.html", request)
@@ -811,6 +820,13 @@ class WebDashboard:
                 page = page.replace(
                     '<button class="theme-toggle"',
                     '<a class="nav-link" href="/analytics">Analytics</a>'
+                    '<button class="theme-toggle"',
+                    1,
+                )
+            if 'href="/access-logs"' not in page:
+                page = page.replace(
+                    '<button class="theme-toggle"',
+                    '<a class="nav-link" href="/access-logs">Access logs</a>'
                     '<button class="theme-toggle"',
                     1,
                 )
@@ -2101,7 +2117,12 @@ class WebDashboard:
             # Fetch enough history to cover a full 24-hour window for the
             # configured universe (a burst can exceed the old 200-event cap).
             summary_market_events = store.list_events(1000, event_type="market_check")
-            summary_audit_events = store.list_events(1000, exclude_event_type="market_check")
+            # Security audit records have a dedicated, operator-only feed and
+            # must never crowd out the bot's decisions or safety events here.
+            summary_audit_events = [
+                event for event in store.list_events(5000, exclude_event_type="market_check")
+                if event.get("event_type") not in DASHBOARD_AUDIT_EVENT_TYPES
+            ]
             market_events = summary_market_events[:limit]
             audit_events = summary_audit_events[:limit]
             market_summary = self._summarize_market_activity(
@@ -2140,6 +2161,45 @@ class WebDashboard:
                 {"error": f"Activity log request failed ({type(exc).__name__}).", "error_id": error_id},
                 status=500,
             )
+
+    async def handle_access_logs_api(self, request):
+        """Return sanitized dashboard sign-ins, access, and action records."""
+        try:
+            try:
+                limit = int(request.query.get("limit", "100"))
+            except (TypeError, ValueError):
+                limit = 100
+            limit = max(1, min(limit, 200))
+            store = self.bot.risk_manager.store
+            events = []
+            for event_type in DASHBOARD_AUDIT_EVENT_TYPES:
+                events.extend(store.list_events(limit, event_type=event_type))
+            events.sort(key=self._log_event_order, reverse=True)
+            payload = [{
+                "id": item["id"],
+                "type": item["event_type"],
+                "created_at": item["created_at"],
+                "details": self._safe_log_details(item["event_type"], item["details"]),
+            } for item in events[:limit]]
+            return web.json_response({"events": payload, "limit": limit})
+        except Exception as exc:
+            error_id = secrets.token_hex(4)
+            logger.exception("Dashboard access audit request failed [%s]", error_id)
+            return web.json_response(
+                {"error": f"Access log request failed ({type(exc).__name__}).", "error_id": error_id},
+                status=500,
+            )
+
+    @staticmethod
+    def _log_event_order(item):
+        try:
+            value = str(item.get("created_at", "")).replace("Z", "+00:00")
+            occurred_at = datetime.fromisoformat(value)
+            if occurred_at.tzinfo is None:
+                occurred_at = occurred_at.replace(tzinfo=timezone.utc)
+            return occurred_at.timestamp()
+        except (OverflowError, TypeError, ValueError):
+            return 0.0
 
     async def handle_candles(self, request):
         """Return recent OHLCV data for the dashboard chart."""
