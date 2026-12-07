@@ -43,6 +43,7 @@
       <button class="log-filter" type="button" data-filter="market" aria-pressed="false">Market checks</button>
       <button class="log-filter" type="button" data-filter="orders" aria-pressed="false">Orders</button>
       <button class="log-filter" type="button" data-filter="safety" aria-pressed="false">Safety &amp; health</button>
+      <!--ACCESS_LOG_FILTER-->
     </div>
     <div id="log-status" class="log-status" aria-live="polite"></div>
     <div id="log-feed" class="log-feed" aria-live="polite">
@@ -61,6 +62,7 @@
   const summaryIds={checks:'summary-checks',buys:'summary-buys',sells:'summary-sells',blocked:'summary-blocked'};
   let events=[];
   let activeFilter='all';
+  let refreshSequence=0;
   const eventNames={
     worker_started:'Bot worker started',
     risk_halt:'Trading safety halt',
@@ -303,6 +305,11 @@
   }
   function render(){
     feed.replaceChildren();
+    if(activeFilter==='access'){
+      if(!events.length){const empty=document.createElement('div');empty.className='log-filtered-empty';empty.textContent='No access events recorded yet.';feed.append(empty);return;}
+      for(const event of events)feed.append(renderAccessEvent(event));
+      return;
+    }
     const visible=events.filter(e=>activeFilter==='all'||category(e)===activeFilter);
     if(!visible.length){
       const empty=document.createElement('div');empty.className='log-filtered-empty';
@@ -310,6 +317,20 @@
       feed.append(empty);return;
     }
     for(const e of visible)feed.append(renderEvent(e));
+  }
+  function renderAccessEvent(event){
+    const names={dashboard_login_success:'Signed in',dashboard_login_failed:'Sign-in failed',dashboard_login_throttled:'Sign-in rate limited',dashboard_logout:'Signed out',dashboard_action:'Dashboard action',dashboard_page_view:'Page viewed',dashboard_access_denied:'Access denied'};
+    const d=event.details||{},card=document.createElement('article');card.className='log-card';
+    const head=document.createElement('div');head.className='log-head';
+    appendText(head,'strong','log-title',names[event.type]||'Access event');
+    const time=document.createElement('time');time.className='log-time';const date=new Date(event.created_at);time.dateTime=Number.isNaN(date.getTime())?'':date.toISOString();time.textContent=Number.isNaN(date.getTime())?'Time unavailable':date.toLocaleString();head.append(time);card.append(head);
+    addBadge(card,`${d.actor_role||'unknown'} · ${d.actor_id||'anonymous'}`);
+    if(d.path)appendText(card,'p','log-reason',`${d.method||'GET'} ${d.path} · response ${d.response_status??'unknown'}`);
+    if(d.action)appendText(card,'p','log-reason',`${d.action}${d.side?` · ${String(d.side).toUpperCase()}`:''}${d.symbol?` · ${d.symbol}`:''}${d.amount?` · amount ${d.amount}`:''}${typeof d.use_stop_loss==='boolean'?` · stop loss ${d.use_stop_loss?'on':'off'}`:''}`);
+    if(d.reason)appendText(card,'p','log-reason',`Reason: ${d.reason}`);
+    appendText(card,'p','log-reason',`Session ${d.session_ref||'unavailable'} · ${d.client_ip||'address unavailable'}`);
+    if(d.user_agent)appendText(card,'p','log-reason',d.user_agent);
+    return card;
   }
   function renderSummary(summary){
     summary=summary||{};
@@ -343,20 +364,25 @@
   filters.forEach(button=>button.addEventListener('click',()=>{
     activeFilter=button.dataset.filter;
     filters.forEach(item=>{const selected=item===button;item.classList.toggle('active',selected);item.setAttribute('aria-pressed',String(selected))});
-    render();
+    document.querySelector('.log-summary-card').hidden=activeFilter==='access';
+    events=[];render();refresh();
   }));
   async function refresh(){
+    const sequence=++refreshSequence;
+    const isAccess=activeFilter==='access';
     try{
-      const response=await fetch('/api/logs?limit=100',{cache:'no-store'});
-      if(!response.ok)throw new Error(`Log service unavailable (${response.status})`);
+      const response=await fetch(isAccess?'/api/access-logs?limit=200':'/api/logs?limit=100',{cache:'no-store'});
+      if(sequence!==refreshSequence||isAccess!==(activeFilter==='access'))return;
+      if(!response.ok)throw new Error(`${isAccess?'Access log':'Log'} service unavailable (${response.status})`);
       const payload=await response.json();
       events=Array.isArray(payload.events)?payload.events:[];
-      renderSummary(payload.market_summary);
+      if(!isAccess)renderSummary(payload.market_summary);
       render();
       dot.className='dot ok';
-      state.textContent=`Updated ${new Date().toLocaleTimeString()}`;
-      status.textContent=`${events.length} recent event${events.length===1?'':'s'} · refreshing every 15 seconds`;
+      state.textContent=`${isAccess?'Access logs':'Updated'} ${new Date().toLocaleTimeString()}`;
+      status.textContent=`${events.length} ${isAccess?'access record':'recent event'}${events.length===1?'':'s'} · refreshing every 15 seconds`;
     }catch(error){
+      if(sequence!==refreshSequence||isAccess!==(activeFilter==='access'))return;
       dot.className='dot bad';state.textContent='Activity unavailable';
       status.textContent=error.message;
       if(!events.length){feed.replaceChildren();const item=document.createElement('div');item.className='log-empty';item.textContent='Could not load saved activity. Check your connection and reload.';feed.append(item)}

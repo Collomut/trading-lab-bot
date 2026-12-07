@@ -7595,10 +7595,19 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         for path in ("/trade-desk", "/positions", "/history", "/experiments"):
             self.assertIn(f'body[data-dashboard-role="viewer"] .nav-link[href="{path}"]', stylesheet)
 
-    def test_operator_navigation_includes_separate_access_logs(self):
+    def test_operator_logs_page_has_access_filter_not_nav_link(self):
         request = {"dashboard_role": "operator", "csp_nonce": "test-nonce"}
         response = _run_immediate_async_handler(self.dashboard.handle_logs(request))
-        self.assertIn('href="/access-logs">Access logs</a>', response.text)
+        self.assertNotIn('href="/access-logs">Access logs</a>', response.text)
+        self.assertIn('data-filter="access" aria-pressed="false">Access logs</button>', response.text)
+        self.assertIn("/api/access-logs?limit=200", response.text)
+        self.assertIn("/api/logs?limit=100", response.text)
+
+    def test_viewer_logs_page_does_not_render_access_filter(self):
+        request = {"dashboard_role": "viewer", "csp_nonce": "test-nonce"}
+        response = _run_immediate_async_handler(self.dashboard.handle_logs(request))
+        self.assertNotIn('data-filter="access"', response.text)
+        self.assertNotIn('href="/access-logs">Access logs</a>', response.text)
 
     def test_logged_out_dashboard_exposes_only_login_and_liveness(self):
         from dashboard import dashboard_auth

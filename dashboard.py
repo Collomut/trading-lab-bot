@@ -823,13 +823,13 @@ class WebDashboard:
                     '<button class="theme-toggle"',
                     1,
                 )
-            if 'href="/access-logs"' not in page:
-                page = page.replace(
-                    '<button class="theme-toggle"',
-                    '<a class="nav-link" href="/access-logs">Access logs</a>'
-                    '<button class="theme-toggle"',
-                    1,
-                )
+            page = page.replace(
+                "<!--ACCESS_LOG_FILTER-->",
+                '<button class="log-filter" type="button" data-filter="access" aria-pressed="false">Access logs</button>',
+                1,
+            )
+        else:
+            page = page.replace("<!--ACCESS_LOG_FILTER-->", "", 1)
         if role == "viewer":
             page = page.replace("</nav>", '</nav><div class="viewer-access-banner">Viewer access</div>', 1)
         page = _nonce_html(page, request["csp_nonce"])
