@@ -265,6 +265,10 @@ def simulate(frames: dict, fee_bps: float, slip_bps: float, enforce_risk_halts: 
     for f in frames.values():
         common &= set(f.timestamp_ms)
     timestamps = sorted(common)
+    # The event loop and all positional reads must use the same bar index.
+    # An extra row in one symbol otherwise shifts its equity and correlations.
+    events = {symbol: frame.set_index("timestamp_ms").loc[timestamps] for symbol, frame in frames.items()}
+    frames = {symbol: frame.reset_index() for symbol, frame in events.items()}
     cash = INITIAL_CASH
     positions = {}
     closed = []
@@ -278,7 +282,6 @@ def simulate(frames: dict, fee_bps: float, slip_bps: float, enforce_risk_halts: 
     consecutive_losses = 0
     fee = fee_bps / 10000.0
     slip = slip_bps / 10000.0
-    events = {s: f.set_index("timestamp_ms") for s, f in frames.items()}
     symbol_order = sorted(frames)
 
     def close_position(sym, raw_price, ts, reason):

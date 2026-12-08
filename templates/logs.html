@@ -89,11 +89,11 @@
     analysis_error:'Market analysis error',
     market_data_issue:'Market data issue',
     order_status:'Order update', manual_demo_buy_completed:'Manual Demo order opened',
-    market_check:'Market check'
+    market_check:'Market check', bot_entry_blocked:'Bot entry blocked'
   };
   const readable=value=>String(value||'').replaceAll('_',' ').replace(/\b[a-z]/g,c=>c.toUpperCase());
   const readableReason=value=>String(value||'').replace(/needs_(\d+)_closed_hourly_candles_received_(\d+)/gi,(_,need,count)=>`needs ${Number(need).toLocaleString()} completed hourly candles; ${Number(count).toLocaleString()} received`).replaceAll('_',' ');
-  const category=e=>e.type==='market_check'?'market':e.type==='order_status'||e.type==='order_reconciled_no_fill'||e.type==='manual_demo_buy_completed'||e.type==='testnet_smoke_trade_completed'?'orders':'safety';
+  const category=e=>['market_check','bot_entry_blocked'].includes(e.type)?'market':['order_status','order_reconciled_no_fill','manual_demo_buy_completed','testnet_smoke_trade_completed'].includes(e.type)?'orders':'safety';
   const tone=value=>value==='BUY'||value==='FILLED'||value==='ACTIVE'?'is-buy':value==='SELL'||value==='REJECTED'||value==='UNKNOWN'?'is-sell':value==='HOLD'||value==='PENDING'?'is-wait':'';
   function appendText(parent,tag,className,value){
     const node=document.createElement(tag);
@@ -175,6 +175,9 @@
     if(e.type==='market_check'){
       titleText=`${d.symbol||'Market'} · completed-candle check`;
       badgeText=d.signal||'HOLD';badgeTone=tone(badgeText);
+    }else if(e.type==='bot_entry_blocked'){
+      titleText=`${d.symbol||'Market'} · bot entry blocked`;
+      badgeText='No order sent';badgeTone='is-wait';
     }else if(e.type==='order_status'){
       titleText=`${String(d.side||'').toUpperCase()} order · ${d.symbol||'symbol unavailable'}`;
       badgeText=readable(d.state)||'Update';badgeTone=tone(d.state);

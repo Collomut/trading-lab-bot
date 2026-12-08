@@ -680,32 +680,15 @@ class TradingBot:
                 "status": f"error_{type(exc).__name__}"[:48],
             }
 
-        # Advance the halt-free shadow ledger for the EMA72 candidate so its
-        # forward expectancy is measured independently of risk halts and the
-        # regime router. This is the evidence source for choosing the active
-        # strategy; it never places an order.
+        # Score the candidate after the shadow position has processed the
+        # current bar's modeled fills and protective exits.
         try:
-            if ema72_profile:
-                shadow_has_position = self.shadow_ledger.has_position("macro_donchian_ema72", symbol)
-                raw = self.strategy.analyze(df, symbol, in_position=shadow_has_position)
-                raw_indicators = raw.indicators if isinstance(raw.indicators, dict) else {}
-                swing = raw_indicators.get("swing_low_5")
-                atr_v = raw_indicators.get("atr", 0.0)
+            if ema72_profile or pullback_profile:
+                candidate = "macro_donchian_ema72" if ema72_profile else "macro_trend_pullback"
                 self.shadow_ledger.advance(
-                    "macro_donchian_ema72", symbol, ohlcv[-1], raw.signal.value,
-                    stop_ref=float(swing) if swing is not None else None,
-                    atr=float(atr_v) if atr_v is not None else 0.0,
-                )
-            elif pullback_profile:
-                shadow_has_position = self.shadow_ledger.has_position("macro_trend_pullback", symbol)
-                raw = self.strategy.analyze(df, symbol, in_position=shadow_has_position)
-                raw_indicators = raw.indicators if isinstance(raw.indicators, dict) else {}
-                swing = raw_indicators.get("swing_low_5")
-                atr_v = raw_indicators.get("atr", 0.0)
-                self.shadow_ledger.advance(
-                    "macro_trend_pullback", symbol, ohlcv[-1], raw.signal.value,
-                    stop_ref=float(swing) if swing is not None else None,
-                    atr=float(atr_v) if atr_v is not None else 0.0,
+                    candidate, symbol, ohlcv[-1],
+                    lambda in_position: self.strategy.analyze(df, symbol, in_position=in_position),
+                    target_atr_multiple=getattr(self.config.strategy, "ema72_take_profit_atr_multiple", 100.0),
                 )
         except Exception as exc:
             logger.debug("Shadow ledger advance failed for %s (%s)", symbol, type(exc).__name__)
@@ -917,12 +900,17 @@ class TradingBot:
                     order = self.exchange.place_post_only_limit_buy(
                         symbol, format(amount_decimal, "f"), format(best_bid, "f"), attempt_client_id
                     )
-                except PostOnlyOrderRejected as exc:
-                    # Manual Trade Desk can safely re-quote only this explicit
-                    # Binance no-order response. Automated strategy behavior is
-                    # unchanged and all ambiguous outcomes remain fail-closed.
+                except PostOnlyOrderRejected:
+                    # Binance confirmed this quote never entered the book.
+                    # The bot closes the intent with no fill. The manual desk
+                    # can continue its existing bounded re-quote flow.
                     if not manual_operator_entry:
-                        raise
+                        self.risk_manager.store.update_order(
+                            client_id, "REJECTED",
+                            response={"result": "post_only_rejected_no_fill"},
+                        )
+                        self.risk_manager.store.mark_order_applied(client_id)
+                        return None, client_id
                     confirmed_post_only_rejections += 1
                     self.risk_manager.store.append_event("manual_post_only_rejected", {
                         "symbol": symbol,
@@ -2944,11 +2932,26 @@ class TradingBot:
                 indicators["manual_block_reason"] = reason
             return None
 
+        def block_entry(reason: str):
+            if is_manual_operator:
+                return block_manual(reason)
+            try:
+                self.risk_manager.store.append_event("bot_entry_blocked", {
+                    "symbol": symbol,
+                    "candle_timestamp": decision_key,
+                    "timeframe": self.config.strategy.timeframe,
+                    "strategy": indicators.get("strategy"),
+                    "reason": reason[:500],
+                })
+            except Exception:
+                logger.warning("Could not record entry block for %s", symbol)
+            return None
+
         # Get current portfolio value
         usdt_balance = self.exchange.get_usdt_balance()
         if usdt_balance <= 0:
             logger.warning(f"No USDT balance available for buying {symbol}")
-            return block_manual("No available USDT balance for this order.")
+            return block_entry("No available USDT balance for this order.")
         # Use managed equity (cash + tracked positions) as the single risk basis
         # so entry sizing and the daily-loss gate agree with the equity halt.
         # Fall back to free cash when an equity snapshot is unavailable (e.g. in
@@ -2969,7 +2972,7 @@ class TradingBot:
             for pos in self.risk_manager.open_positions.values()
         ):
             logger.info("Trade blocked for %s: one downtrend-recovery Testnet position is already open", symbol)
-            return block_manual("The downtrend-recovery position limit is already full.")
+            return block_entry("The downtrend-recovery position limit is already full.")
 
         # Risk check: can we open a new position? The loss-budget route is
         # derived from the candidate strategy so a route-scoped consecutive-loss
@@ -2986,7 +2989,7 @@ class TradingBot:
         )
         if not can_trade:
             logger.info(f"⏸ Trade blocked for {symbol}: {reason}")
-            return block_manual(str(reason))
+            return block_entry(str(reason))
 
         correlated, correlation_reason = self._has_correlated_open_position(symbol)
         override_measured_correlation = (
@@ -2999,7 +3002,7 @@ class TradingBot:
             if (is_manual_operator
                     and str(correlation_reason).startswith(f"{symbol} is highly correlated with open position ")):
                 indicators["manual_correlation_confirmation_required"] = True
-            return block_manual(str(correlation_reason))
+            return block_entry(str(correlation_reason))
         if override_measured_correlation:
             indicators["correlated_exposure_override_applied"] = True
             logger.warning("Operator accepted correlated exposure for one Demo manual buy: %s", correlation_reason)
@@ -3010,11 +3013,11 @@ class TradingBot:
                 f"⏸ Signal too weak for {symbol}: "
                 f"{signal.confidence:.0%} confidence (need ≥50%)"
             )
-            return block_manual("Signal confidence is below the 50% entry threshold.")
+            return block_entry("Signal confidence is below the 50% entry threshold.")
 
         current_price = self.exchange.get_current_price(symbol)
         if current_price is None or current_price <= 0:
-            return block_manual(f"No current Binance Demo price is available for {symbol}.")
+            return block_entry(f"No current Binance Demo price is available for {symbol}.")
 
         atr = signal.indicators.get("atr", 0.0)
         profile_name = getattr(self.config.strategy, "name", "combined").strip().lower()
@@ -3035,14 +3038,14 @@ class TradingBot:
             public_price = self.exchange.get_public_market_data_price(symbol)
             if public_price is None or public_price <= 0:
                 logger.warning("Entry blocked for %s: public market price is unavailable for paper price-parity check", symbol)
-                return
+                return block_entry("Public Spot price is unavailable for the price-parity check.")
             divergence_pct = abs(current_price - public_price) / public_price * 100.0
             if divergence_pct > self.config.max_testnet_price_divergence_pct:
                 logger.info(
                     "Entry blocked for %s: paper and public Spot prices differ by %.3f%% (limit %.3f%%)",
                     symbol, divergence_pct, self.config.max_testnet_price_divergence_pct,
                 )
-                return
+                return block_entry("Paper and public Spot prices differ beyond the configured limit.")
         swing_low = None
         if managed_candidate:
             try:
@@ -3054,7 +3057,7 @@ class TradingBot:
                     raise ValueError("strategy stop is not below the current price")
             except (KeyError, TypeError, ValueError, OverflowError):
                 logger.warning("Entry blocked for %s because the strategy stop is unavailable or invalid", symbol)
-                return
+                return block_entry("The strategy stop is unavailable or invalid.")
         else:
             stop_loss_price = self.risk_manager.calculate_stop_loss(current_price, atr=atr)
         amount = self.risk_manager.calculate_position_size(
@@ -3067,10 +3070,10 @@ class TradingBot:
             try:
                 custom_quote = Decimal(str(custom_quote_amount))
                 if not custom_quote.is_finite() or custom_quote <= 0:
-                    return block_manual("Enter a Demo spend amount greater than zero.")
+                    return block_entry("Enter a Demo spend amount greater than zero.")
                 amount = custom_quote / Decimal(str(current_price))
             except (InvalidOperation, TypeError, ValueError, ZeroDivisionError):
-                return block_manual("The Demo spend amount is invalid. Re-enter it in USDT.")
+                return block_entry("The Demo spend amount is invalid. Re-enter it in USDT.")
 
         # Exchange rules and market quality are checked before any entry.
         try:
@@ -3084,7 +3087,7 @@ class TradingBot:
             spread_bps = (best_ask - best_bid) / ((best_ask + best_bid) / 2) * Decimal(10000)
             if spread_bps > Decimal(str(self.config.max_spread_bps)):
                 logger.info("Entry blocked for %s: spread %.2f bps exceeds configured limit", symbol, spread_bps)
-                return block_manual(
+                return block_entry(
                     f"Spread is {spread_bps:.1f} bps; the configured limit is {self.config.max_spread_bps:.1f} bps."
                 )
             # Market-buy exposure is paid at the ask, while the initial sizing
@@ -3092,15 +3095,18 @@ class TradingBot:
             # quantity to both existing caps instead of discarding a valid
             # signal when that small price difference crosses a cap boundary.
             fee_rate = Decimal("0.001") if recovery_candidate else Decimal("0")
+            # Use the smaller basis for both preflight and fill validation.
+            # Existing positions still count toward managed equity and exposure.
             risk_cap = (
-                Decimal(str(entry_equity)) * Decimal(str(self.config.risk.max_risk_per_trade))
+                min(Decimal(str(entry_equity)), Decimal(str(usdt_balance)))
+                * Decimal(str(self.config.risk.max_risk_per_trade))
                 / Decimal(100) * Decimal(str(risk_multiplier))
             )
             exposure_cap = Decimal(str(entry_equity)) * Decimal(str(self.config.risk.position_size_pct)) / Decimal(100)
             risk_per_unit = abs(Decimal(str(current_price)) - Decimal(str(stop_loss_price))) + Decimal(str(current_price)) * fee_rate
             if risk_per_unit <= 0 or risk_cap <= 0 or exposure_cap <= 0:
                 logger.info("Entry blocked for %s: configured risk or exposure budget is unavailable", symbol)
-                return block_manual("Configured risk or position-size limit is invalid.")
+                return block_entry("Configured risk or position-size limit is invalid.")
             if is_manual_operator and custom_quote_amount is not None:
                 manual_cash_cap = min(
                     Decimal(str(usdt_balance)) * MAX_MANUAL_BUY_CASH_FRACTION,
@@ -3114,7 +3120,7 @@ class TradingBot:
                 adjusted_amount = Decimal(str(self.exchange.amount_to_precision(symbol, amount_cap)))
                 if not adjusted_amount.is_finite() or adjusted_amount <= 0 or adjusted_amount > amount_cap:
                     logger.warning("Entry blocked for %s: exchange precision could not safely fit the risk budget", symbol)
-                    return block_manual("Exchange quantity precision cannot fit this amount under the position limit.")
+                    return block_entry("Exchange quantity precision cannot fit this amount under the position limit.")
                 logger.info(
                     "Entry size for %s reduced to fit configured risk and exposure limits (%s → %s)",
                     symbol, amount, adjusted_amount,
@@ -3131,7 +3137,7 @@ class TradingBot:
                     available += level_quantity
             if available < amount:
                 logger.info("Entry blocked for %s: insufficient visible depth within slippage limit", symbol)
-                return block_manual("Order book depth is too low within the allowed slippage limit.")
+                return block_entry("Order book depth is too low within the allowed slippage limit.")
             minimum = Decimal(str(limits.get("min_amount") or 0))
             max_amount = limits.get("max_amount")
             min_cost = Decimal(str(limits.get("min_cost") or 0))
@@ -3139,12 +3145,12 @@ class TradingBot:
             if not limits.get("active", True) or amount <= 0 or amount < minimum or (max_amount and amount > Decimal(str(max_amount))) or needed_quote < min_cost or (max_cost and needed_quote > Decimal(str(max_cost))):
                 logger.info("Entry blocked for %s by exchange market limits", symbol)
                 if needed_quote < min_cost:
-                    return block_manual(f"Order is below Binance Demo's minimum value of {min_cost} USDT.")
+                    return block_entry(f"Order is below Binance Demo's minimum value of {min_cost} USDT.")
                 if amount < minimum:
-                    return block_manual(f"Order quantity is below Binance Demo's minimum of {minimum} {symbol.split('/')[0]}.")
+                    return block_entry(f"Order quantity is below Binance Demo's minimum of {minimum} {symbol.split('/')[0]}.")
                 if max_cost and needed_quote > Decimal(str(max_cost)):
-                    return block_manual(f"Order exceeds Binance Demo's maximum value of {max_cost} USDT.")
-                return block_manual("Binance Demo has disabled this market or rejected its quantity limits.")
+                    return block_entry(f"Order exceeds Binance Demo's maximum value of {max_cost} USDT.")
+                return block_entry("Binance Demo has disabled this market or rejected its quantity limits.")
             rounded_risk = amount * abs(Decimal(str(current_price)) - Decimal(str(stop_loss_price)))
             # The experimental recovery route must enforce its reduced cap
             # before submission as well as after the exchange fill. Include
@@ -3158,10 +3164,10 @@ class TradingBot:
                     pass
                 else:
                     logger.warning("Rounded amount exceeds configured risk or exposure cap for %s", symbol)
-                    return block_manual("The rounded order exceeds the configured risk or position-size limit.")
+                    return block_entry("The rounded order exceeds the configured risk or position-size limit.")
         except Exception as exc:
             logger.warning("Entry blocked for %s because preflight failed (%s)", symbol, type(exc).__name__)
-            return block_manual(manual_order_error_message(exc, stage="Order pre-check"))
+            return block_entry(manual_order_error_message(exc, stage="Order pre-check"))
 
         # Check minimum order
         cost = amount * Decimal(str(current_price))
@@ -3307,10 +3313,7 @@ class TradingBot:
                 self.risk_manager.mark_position_accounting_incomplete(symbol)
                 position = self.risk_manager.open_positions.get(symbol)
             actual_stop_risk = None
-            actual_risk_cap = (
-                Decimal(str(usdt_balance)) * Decimal(str(self.config.risk.max_risk_per_trade))
-                / Decimal(100) * Decimal(str(risk_multiplier))
-            )
+            actual_risk_cap = risk_cap
             risk_within_cap = False
             if position:
                 actual_stop_risk, risk_within_cap = self._post_fill_stop_risk(

@@ -34,7 +34,7 @@
     <p id="recovery-description" class="help">Loading experiment configuration…</p>
   </section>
   <section class="card section-card">
-    <div class="decision-section-heading"><div><h2>Shadow strategy ledger</h2><p class="help">This independent simulation uses recorded candles and modeled costs. It sends no orders and does not change the active strategy.</p></div></div>
+    <div class="decision-section-heading"><div><h2>Shadow strategy ledger</h2><p class="help">Forward simulations use next-open fills and modeled costs. A gap interrupts any open simulation for that market and excludes it from the profit statistics.</p></div></div>
     <div id="shadow-results" class="experiment-results"><div class="decision-empty" data-skeleton aria-busy="true">Loading shadow results…</div></div>
     <p class="experiment-footnote">Results are simulated. Fees, slippage, available history, and the number of completed trades limit how much they tell us. A profit factor or win rate is not a prediction.</p>
   </section>
@@ -63,11 +63,13 @@
       ['Wins / losses',`${Number(data.wins)||0} / ${Number(data.losses)||0}`],
       ['Simulated net P&L',formatMoney(data.total_pnl||0)],
       ['Open simulations',String(Number(data.open_positions)||0)],
+      ['Data gaps',String(Number(data.data_gaps)||0)],
+      ['Interrupted simulations',String(Number(data.interrupted_positions)||0)],
     ];
     if(trades){
       rows.splice(2,0,['Win rate',`${Number(data.win_rate_pct).toFixed(1)}%`]);
       const pf=data.profit_factor==null?Number.NaN:number(data.profit_factor);
-      rows.splice(3,0,['Profit factor',Number.isFinite(pf)?pf.toFixed(2):pf===Infinity?'∞*':'Not measurable']);
+      rows.splice(3,0,['Profit factor',Number.isFinite(pf)?pf.toFixed(2):Number(data.wins)>0?'No losses yet':'Not measurable']);
     }
     const list=document.createElement('div');list.className='experiment-result-list';
     for(const [name,value] of rows){const row=document.createElement('div');row.className='limit-row';const key=document.createElement('span');key.textContent=name;const val=document.createElement('strong');val.textContent=value;row.append(key,val);list.append(row)}

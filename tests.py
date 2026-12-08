@@ -3708,7 +3708,7 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             {"symbol": "SOL/USDT", "attempt": 1, "reason": "would_take_liquidity"},
         )
 
-    def test_bot_post_only_rejection_keeps_existing_fail_closed_behavior(self):
+    def test_bot_confirmed_post_only_rejection_closes_intent_without_requote(self):
         bot = object.__new__(TradingBot)
         bot.config = SimpleNamespace(max_slippage_bps=30)
         bot.exchange = Mock()
@@ -3719,10 +3719,57 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         bot.risk_manager.store = Mock()
         bot.risk_manager.store.get_order.return_value = {"state": "SUBMITTED"}
 
+        order, client_id = bot._post_only_limit_chase_buy("SOL/USDT", "0.01", "bot-candle-1", max_requotes=2)
+
+        self.assertIsNone(order)
+        bot.exchange.place_post_only_limit_buy.assert_called_once()
+        bot.exchange.fetch_order_by_client_id.assert_not_called()
+        bot.risk_manager.store.update_order.assert_called_with(
+            client_id, "REJECTED", response={"result": "post_only_rejected_no_fill"},
+        )
+        bot.risk_manager.store.mark_order_applied.assert_called_once_with(client_id)
+        bot.risk_manager.halt.assert_not_called()
+
+    def test_bot_unconfirmed_post_only_rejection_keeps_intent_unknown(self):
+        bot = object.__new__(TradingBot)
+        bot.config = SimpleNamespace(max_slippage_bps=30)
+        bot.exchange = Mock()
+        bot.exchange.get_order_book.return_value = {"bids": [[100.0, 10.0]]}
+        bot.exchange.place_post_only_limit_buy.side_effect = TimeoutError("exchange response lost")
+        bot.exchange.fetch_order_by_client_id.return_value = None
+        bot.risk_manager = Mock()
+        bot.risk_manager.store.get_order.return_value = {"state": "SUBMITTED"}
+
         with self.assertRaisesRegex(RuntimeError, "outcome remains unknown"):
             bot._post_only_limit_chase_buy("SOL/USDT", "0.01", "bot-candle-1", max_requotes=2)
 
+        client_id = bot._client_order_id("SOL/USDT", "buy", "bot-candle-1")
         bot.exchange.place_post_only_limit_buy.assert_called_once()
+        bot.exchange.fetch_order_by_client_id.assert_called_once_with(client_id, "SOL/USDT")
+        bot.risk_manager.store.update_order.assert_called_with(client_id, "UNKNOWN")
+        bot.risk_manager.store.mark_order_applied.assert_not_called()
+
+    def test_bot_buy_preflight_records_capacity_block_without_submitting(self):
+        bot = object.__new__(TradingBot)
+        bot.config = SimpleNamespace(strategy=SimpleNamespace(name="dynamic_regime", timeframe="1h"))
+        bot.exchange = Mock()
+        bot.exchange.get_usdt_balance.return_value = 3_000.0
+        bot._bot_managed_equity = Mock(return_value=5_000.0)
+        bot.risk_manager = Mock()
+        bot.risk_manager.open_positions = {}
+        bot.risk_manager.can_open_position.return_value = (False, "Max positions reached (3).")
+        bot._submit_market_order = Mock()
+        bot._post_only_limit_chase_buy = Mock()
+        signal = TradeSignal(Signal.BUY, "SOL/USDT", 0.65, "recovery", {"strategy": "downtrend_rsi_recovery_testnet"})
+
+        bot._handle_buy_signal(signal, 1_796_300_000_000)
+
+        bot.risk_manager.store.append_event.assert_called_once_with("bot_entry_blocked", {
+            "symbol": "SOL/USDT", "candle_timestamp": 1_796_300_000_000, "timeframe": "1h",
+            "strategy": "downtrend_rsi_recovery_testnet", "reason": "Max positions reached (3).",
+        })
+        bot._submit_market_order.assert_not_called()
+        bot._post_only_limit_chase_buy.assert_not_called()
 
     def test_post_only_chase_requotes_only_after_confirmed_zero_fill_cancel(self):
         bot = object.__new__(TradingBot)
@@ -5334,6 +5381,42 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             can_open.assert_called_once()
             # Managed equity (cash + positions), not free cash, is the risk basis.
             self.assertAlmostEqual(can_open.call_args[0][1], 20000.0)
+
+    def test_buy_preflight_fits_the_post_fill_cash_risk_cap(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = BotConfig(dashboard_token="test_token", post_only_entries=False)
+            bot.config.strategy.name = "macro_donchian_ema72"
+            bot.config.risk = RiskConfig(max_risk_per_trade=0.5)
+            bot.risk_manager = RiskManager(bot.config.risk, persistence_dir=persistence_dir)
+            bot.exchange = Mock()
+            bot.exchange.get_usdt_balance.return_value = 10_000.0
+            bot.exchange.get_current_price.return_value = 100.0
+            bot.exchange.get_public_market_data_price.return_value = 100.0
+            bot.exchange.amount_to_precision.side_effect = lambda _, amount: str(amount)
+            bot.exchange.get_market_limits.return_value = {"active": True, "min_cost": 10.0}
+            bot.exchange.get_order_book.return_value = {"bids": [[99.9, 100.0]], "asks": [[100.0, 100.0]]}
+            bot._has_correlated_open_position = Mock(return_value=(False, ""))
+            bot._bot_managed_equity = Mock(return_value=20_000.0)
+            bot._submit_market_order = Mock(return_value=({
+                "id": "cap-test", "status": "closed", "filled": "12.5", "average": "100",
+                "fees": [{"currency": "USDT", "cost": "0"}],
+            }, "intent"))
+            bot._resolve_fee_quote_cost = Mock(return_value=0.0)
+            bot._place_and_persist_native_stop = Mock(return_value=True)
+            bot._log_trade = Mock()
+            bot.send_notification = Mock()
+            bot.risk_manager.store.create_order_intent("intent", "BTC/USDT", "buy", "12.5", {})
+            bot.risk_manager.store.update_order("intent", "SUBMITTED")
+            bot.risk_manager.store.update_order("intent", "FILLED", filled="12.5", average="100")
+            with patch.object(bot, "_post_fill_stop_risk", wraps=bot._post_fill_stop_risk) as post_check:
+                bot._handle_buy_signal(TradeSignal(Signal.BUY, "BTC/USDT", 0.85, "fixture", {
+                    "strategy": "macro_donchian_ema72", "atr": 2.0, "swing_low_5": 96.0,
+                }))
+
+            self.assertEqual(bot._submit_market_order.call_args.args[2], Decimal("12.5"))
+            self.assertEqual(post_check.call_args.args[-1], 50.0)
+            self.assertFalse(bot.risk_manager._is_halted)
 
     def test_signal_fill_divergence_halts_and_protects_position(self):
         with TemporaryDirectory() as persistence_dir:
@@ -8186,6 +8269,25 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
 class TestBacktestingAndRealism(unittest.TestCase):
     """Verifies backtesting execution realism, lookahead prevention, and exploratory warnings."""
 
+    def test_replay_marks_equity_at_current_timestamp_after_symbol_data_gap(self):
+        from research.backtest_strategy import simulate
+
+        base = pd.DataFrame({
+            "timestamp_ms": [i * 3_600_000 for i in range(4)],
+            "open": [100.0] * 4, "high": [101.0, 101.0, 101.0, 106.0],
+            "low": [99.0] * 4, "close": [100.0, 100.0, 101.0, 105.0],
+            "atr": [2.0] * 4, "swing_low_reference": [90.0] * 4,
+            "signal": ["HOLD", "HOLD", "BUY", "HOLD"],
+        })
+        other = base.drop(index=1).assign(signal="HOLD")
+        result = simulate(
+            {"BTC": base, "ETH": other}, 0.0, 0.0, enforce_risk_halts=False,
+            initial_stop_model="swing_low_floor_4pct", take_profit_atr_multiple=100.0,
+            enable_breakeven_trailing=False,
+        )
+        self.assertEqual(result["equity"][-1], (3 * 3_600_000, 10_050.0, 1))
+        self.assertEqual(result["final_nav"], 10_050.0)
+
     def test_research_squeeze_simulator_uses_capped_initial_stop_and_close_based_trail(self):
         from research.backtest_strategy import simulate
 
@@ -8265,68 +8367,85 @@ class TestBacktestingAndRealism(unittest.TestCase):
 
 
 class TestShadowLedger(unittest.TestCase):
-    """Halt-free, order-free forward expectancy ledger."""
+    symbol = "BTC/USDT"
+    candidate = "macro_donchian_ema72"
 
-    def _store(self, tmpdir):
-        return StateStore(Path(tmpdir) / "state.db")
+    def _advance(self, ledger, hour, decision, *, prices=(100.0, 105.0, 99.0, 104.0), stop_ref=95.0):
+        candle = [hour * 3_600_000, *prices, 1000.0]
+        signal = TradeSignal(decision, self.symbol, 0.7, "fixture", {"swing_low_5": stop_ref, "atr": 1.0})
+        analyze = Mock(return_value=signal)
+        ledger.advance(self.candidate, self.symbol, candle, analyze)
+        return analyze
 
     def test_next_open_entry_and_stop_first(self):
         with TemporaryDirectory() as tmpdir:
-            ledger = ShadowLedger(self._store(tmpdir), initial_equity=10000.0)
-            # Candle 1: BUY queues an entry for the next open.
-            ledger.advance("macro_donchian_ema72", "BTC/USDT",
-                           [1, 100.0, 105.0, 99.0, 104.0, 1000.0], "BUY", stop_ref=95.0, atr=1.0)
-            self.assertEqual(len(ledger.trades), 0)
-            self.assertEqual(len(ledger.positions), 0)
-            self.assertTrue(ledger.has_position("macro_donchian_ema72", "BTC/USDT") is False)
-            # Candle 2: entry fills at open 101, then the low breaches the stop.
-            ledger.advance("macro_donchian_ema72", "BTC/USDT",
-                           [2, 101.0, 102.0, 90.0, 95.0, 1000.0], "HOLD", stop_ref=95.0, atr=1.0)
+            ledger = ShadowLedger(StateStore(Path(tmpdir) / "state.db"))
+            self._advance(ledger, 1, Signal.BUY)
+            self.assertFalse(ledger.has_position(self.candidate, self.symbol))
+            self._advance(ledger, 2, Signal.HOLD, prices=(101.0, 210.0, 90.0, 95.0))
             self.assertEqual(len(ledger.trades), 1)
             self.assertEqual(ledger.trades[0]["reason"], "stop_loss")
             self.assertLess(ledger.trades[0]["pnl"], 0)
 
-    def test_next_open_exit_and_persistence(self):
+    def test_restart_ignores_duplicate_and_keeps_next_open_exit(self):
         with TemporaryDirectory() as tmpdir:
-            store = self._store(tmpdir)
-            ledger = ShadowLedger(store, initial_equity=10000.0)
-            # Entry queued on candle 1.
-            ledger.advance("macro_donchian_ema72", "BTC/USDT",
-                           [1, 100.0, 105.0, 99.0, 104.0, 1000.0], "BUY", stop_ref=95.0, atr=1.0)
-            # Candle 2 fills entry and queues a SELL exit (close below EMA72).
-            ledger.advance("macro_donchian_ema72", "BTC/USDT",
-                           [2, 101.0, 102.0, 100.0, 100.5, 1000.0], "SELL", stop_ref=95.0, atr=1.0)
-            self.assertTrue(ledger.has_position("macro_donchian_ema72", "BTC/USDT"))
-            # Candle 3 executes the queued exit at its open.
-            ledger.advance("macro_donchian_ema72", "BTC/USDT",
-                           [3, 105.0, 106.0, 104.0, 105.5, 1000.0], "HOLD", stop_ref=95.0, atr=1.0)
-            self.assertEqual(len(ledger.trades), 1)
-            self.assertEqual(ledger.trades[0]["reason"], "signal_exit")
-            self.assertGreater(ledger.trades[0]["pnl"], 0)
+            store = StateStore(Path(tmpdir) / "state.db")
+            ledger = ShadowLedger(store)
+            self._advance(ledger, 1, Signal.BUY)
+            analyze = self._advance(ledger, 2, Signal.SELL, prices=(101.0, 102.0, 100.0, 100.5))
+            analyze.assert_called_once_with(True)
 
-            # Persisted across reconstruction.
             restored = ShadowLedger(store)
-            self.assertEqual(len(restored.trades), 1)
-            summary = restored.summary("macro_donchian_ema72")
-            self.assertEqual(summary["trades"], 1)
-            self.assertEqual(summary["wins"], 1)
+            duplicate = self._advance(restored, 2, Signal.SELL)
+            duplicate.assert_not_called()
+            self._advance(restored, 1, Signal.SELL).assert_not_called()
+            self.assertEqual(restored.trades, [])
+            self._advance(restored, 3, Signal.HOLD, prices=(105.0, 106.0, 104.0, 105.5))
+            trade, = restored.trades
+            self.assertEqual(trade["reason"], "signal_exit")
+            self.assertGreater(trade["exit_time"], trade["entry_time"])
+            self.assertGreater(trade["pnl"], 0)
+            self.assertIsNone(restored.summary(self.candidate)["profit_factor"])
+            json.dumps(restored.summary(self.candidate), allow_nan=False)
 
-    def test_summary_profit_factor_and_no_stop_ref_holds(self):
+    def test_dropped_candles_expire_pending_entry_and_interrupt_open_position(self):
         with TemporaryDirectory() as tmpdir:
-            ledger = ShadowLedger(self._store(tmpdir))
-            # No stop_ref means no entry can be queued.
-            ledger.advance("c", "BTC/USDT", [1, 100.0, 105.0, 99.0, 104.0, 1000.0], "BUY")
-            self.assertEqual(len(ledger.pending_entries), 0)
-            # Directly seed two trades to exercise the PF computation.
-            ledger.trades = [
-                {"candidate_id": "c", "pnl": 10.0, "r_multiple": 1.0},
-                {"candidate_id": "c", "pnl": -5.0, "r_multiple": -0.5},
-            ]
-            summary = ledger.summary("c")
-            self.assertEqual(summary["profit_factor"], 2.0)
-            self.assertEqual(summary["wins"], 1)
-            self.assertEqual(summary["losses"], 1)
-            self.assertEqual(summary["avg_r_multiple"], 0.25)
+            ledger = ShadowLedger(StateStore(Path(tmpdir) / "state.db"))
+            self._advance(ledger, 1, Signal.BUY)
+            self._advance(ledger, 25, Signal.HOLD)
+            self.assertFalse(ledger.pending_entries)
+            self.assertFalse(ledger.positions)
+            self._advance(ledger, 26, Signal.BUY)
+            self._advance(ledger, 27, Signal.SELL)
+            self.assertTrue(ledger.positions)
+            self._advance(ledger, 29, Signal.HOLD)
+            self.assertFalse(ledger.positions)
+            self.assertFalse(ledger.pending_exits)
+            self.assertEqual(ledger.trades, [])
+            summary = ledger.summary(self.candidate)
+            self.assertEqual(summary["data_gaps"], 2)
+            self.assertEqual(summary["interrupted_positions"], 1)
+
+    def test_stop_and_target_are_based_on_adverse_next_open_fill(self):
+        with TemporaryDirectory() as tmpdir:
+            ledger = ShadowLedger(StateStore(Path(tmpdir) / "state.db"))
+            self._advance(ledger, 1, Signal.BUY, stop_ref=90.0)
+            self._advance(ledger, 2, Signal.HOLD, prices=(110.0, 112.0, 109.0, 111.0))
+            position, = ledger.positions.values()
+            self.assertGreater(position["entry_price"], 110.0)
+            self.assertAlmostEqual(position["stop"], position["entry_price"] * 0.96)
+            self.assertAlmostEqual(position["target"], position["entry_price"] + 100.0)
+
+    def test_legacy_evidence_is_preserved_without_mixing_profit_statistics(self):
+        with TemporaryDirectory() as tmpdir:
+            store = StateStore(Path(tmpdir) / "state.db")
+            original = {"trades": [{"candidate_id": self.candidate, "pnl": 100.0}]}
+            store.write_state("shadow_ledger", original)
+            ledger = ShadowLedger(store)
+            self._advance(ledger, 1, Signal.BUY, stop_ref=None)
+            self.assertEqual(ledger.pending_entries, {})
+            self.assertEqual(ledger.summary(self.candidate)["trades"], 0)
+            self.assertEqual(store.read_state("shadow_ledger"), original)
 
 
 if __name__ == "__main__":
