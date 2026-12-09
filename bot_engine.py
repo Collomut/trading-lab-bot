@@ -4282,6 +4282,54 @@ class TradingBot:
                     candidates.append((symbol, buy_id, sell_id, saved))
         return candidates
 
+    def _verified_closed_position_fee_debits(
+        self, symbol: str, buy_order_id: str, sell_order_id: str,
+        bought_at: datetime, sold_at: datetime, net_bought: Decimal, tolerance: Decimal,
+    ) -> Decimal:
+        """Replay prior verified fee debits charged to this position's inventory."""
+        asset = symbol.split("/", 1)[0]
+        events = self.risk_manager.store.list_events(2000, event_type="verified_asset_fee_reconciled")
+        deductions = []
+        for event in events:
+            details = event.get("details", {})
+            if details.get("position_symbol") != symbol or details.get("asset") != asset:
+                continue
+            at = self._parse_utc_timestamp(event.get("created_at"))
+            if at is None:
+                raise ValueError("invalid fee reconciliation timestamp")
+            if bought_at < at < sold_at:
+                deductions.append((at, event["id"], details))
+
+        remaining = net_bought
+        seen_order_ids = {buy_order_id, sell_order_id}
+        for _, _, details in sorted(deductions, key=lambda row: (row[0], row[1])):
+            order_ids = details.get("order_ids")
+            if (details.get("evidence") != "complete Binance private fills matched saved terminal orders"
+                    or not isinstance(order_ids, list) or not 0 < len(order_ids) < 20
+                    or any(not isinstance(order_id, str) or not order_id.isdigit() for order_id in order_ids)
+                    or len(set(order_ids)) != len(order_ids)
+                    or seen_order_ids.intersection(order_ids)):
+                raise ValueError("invalid or duplicate fee deduction evidence")
+            seen_order_ids.update(order_ids)
+
+            prior_baseline, new_baseline, total_fee, baseline_fee, position_fee, expected, reported = (
+                Decimal(str(details.get(key))) for key in (
+                    "previous_baseline", "new_baseline", "verified_fee_amount",
+                    "baseline_fee_amount", "position_fee_amount", "expected_balance_before", "reported_balance",
+                )
+            )
+            values = (prior_baseline, new_baseline, total_fee, baseline_fee, position_fee, expected, reported)
+            if (any(not value.is_finite() or value < 0 for value in values)
+                    or position_fee <= 0
+                    or abs(prior_baseline - new_baseline - baseline_fee) > tolerance
+                    or abs(total_fee - baseline_fee - position_fee) > tolerance
+                    or abs(expected - prior_baseline - remaining) > tolerance
+                    or abs(reported - new_baseline - (remaining - position_fee)) > tolerance
+                    or remaining <= position_fee):
+                raise ValueError("fee deductions do not match the position balance history")
+            remaining -= position_fee
+        return net_bought - remaining
+
     def reconcile_closed_external_trade(self, symbol: str | None = None, sell_order_id: str | None = None) -> dict:
         """Promote a previously reconciled Demo close only after re-verifying private fills."""
         if not (self.config.exchange.paper_trading and self.config.exchange.paper_environment == "demo"):
@@ -4365,9 +4413,11 @@ class TradingBot:
                     raise ValueError("fill sum does not match order")
                 return total, [{"currency": currency, "cost": str(cost)} for currency, cost in fees.items()]
 
+            stage = "private fills"
             try:
                 bought, buy_fees = verified_fills(buy, buy_order_id)
                 sold, sell_fees = verified_fills(sell, sell_order_id)
+                stage = "saved trade"
                 buy_avg = Decimal(str(buy.get("average") or 0))
                 sell_avg = Decimal(str(sell.get("average") or 0))
                 stored_amount = Decimal(str(saved.get("amount")))
@@ -4383,6 +4433,7 @@ class TradingBot:
                 base_bought_fee = sum((Decimal(fee["cost"]) for fee in buy_fees if fee["currency"] == base), Decimal("0"))
                 base_sold_fee = sum((Decimal(fee["cost"]) for fee in sell_fees if fee["currency"] == base), Decimal("0"))
                 net_bought = bought - base_bought_fee
+                stage = "remaining balance"
                 expected_dust = net_bought - sold - base_sold_fee
                 if expected_dust < 0:
                     raise ValueError("verified fees imply a negative residual")
@@ -4392,16 +4443,29 @@ class TradingBot:
                 ]
                 prior = [event.get("details", {}) for event in event_rows
                          if isinstance(event, dict) and isinstance(event.get("details"), dict)
+                         and event["details"].get("symbol") == symbol
                          and str(event["details"].get("sell_order_id") or event["details"].get("order_id")) == sell_order_id]
                 if len(prior) != 1:
                     raise ValueError("the closed-trade audit record is not unique")
                 recorded_dust = Decimal(str(prior[0].get("remaining_dust")))
-                if not recorded_dust.is_finite() or abs(expected_dust - recorded_dust) > Decimal("0.00000002"):
-                    raise ValueError("verified residual does not match the recorded account reconciliation")
+                tolerance = Decimal("0.00000002")
+                if not recorded_dust.is_finite() or recorded_dust < 0:
+                    raise ValueError("invalid recorded remaining balance")
                 buy_time = buy.get("timestamp") or (buy.get("info") or {}).get("transactTime") or (buy.get("info") or {}).get("updateTime")
                 sell_time = sell.get("timestamp") or (sell.get("info") or {}).get("transactTime") or (sell.get("info") or {}).get("updateTime")
-                if Decimal(str(sell_time)) <= Decimal(str(buy_time)):
+                bought_at = datetime.fromtimestamp(int(buy_time) / 1000, tz=timezone.utc)
+                sold_at = datetime.fromtimestamp(int(sell_time) / 1000, tz=timezone.utc)
+                if sold_at <= bought_at:
                     raise ValueError("sell timestamp does not follow the buy")
+                position_fee_debits = Decimal("0")
+                if expected_dust - recorded_dust > tolerance:
+                    position_fee_debits = self._verified_closed_position_fee_debits(
+                        symbol, buy_order_id, sell_order_id, bought_at, sold_at, net_bought, tolerance,
+                    )
+                    expected_dust -= position_fee_debits
+                if expected_dust < 0 or abs(expected_dust - recorded_dust) > tolerance:
+                    raise ValueError("verified residual does not match the recorded account reconciliation")
+                stage = "commission valuation"
                 buy_fee_quote = self._fee_quote_cost(
                     {"fees": buy_fees}, symbol, float(buy_avg), self._third_asset_fee_prices({"fees": buy_fees}, symbol)
                 )
@@ -4410,8 +4474,9 @@ class TradingBot:
                 )
                 if buy_fee_quote is None or sell_fee_quote is None:
                     raise ValueError("a verified commission cannot be valued in the quote currency")
-                # Allocate the entry commission to the sold quantity; the leftover verified
-                # dust remains in the wallet and is deliberately excluded from realized P&L.
+                # Cross-market fee debits explain inventory usage. They belong
+                # to their own fills and are not charged again to this sale.
+                # Allocate the entry commission only to the sold quantity.
                 entry_fee_allocated = Decimal(str(buy_fee_quote)) * sold / net_bought
                 total_fee = entry_fee_allocated + Decimal(str(sell_fee_quote))
                 net_pnl = (sell_avg - buy_avg) * sold - total_fee
@@ -4424,8 +4489,8 @@ class TradingBot:
                     "accounting_complete": True,
                 })
             except Exception as exc:
-                logger.warning("Closed Demo trade review failed for %s (%s)", symbol, type(exc).__name__)
-                return {"success": False, "message": "The saved trade, private Binance fills, commissions, or dust did not reconcile exactly. No trade record was changed."}
+                logger.warning("Closed Demo trade review failed for %s at %s (%s)", symbol, stage, type(exc).__name__)
+                return {"success": False, "message": f"Verification failed at {stage}. The trade remains pending review."}
 
             update_trade = getattr(self.risk_manager.store, "update_trade_by_order_id", None)
             if not callable(update_trade) or not update_trade(sell_order_id, symbol, updated):
@@ -4487,6 +4552,7 @@ class TradingBot:
                 "entry_fee_quote_allocated": str(entry_fee_allocated),
                 "exit_fee_quote": str(sell_fee_quote), "fee_quote_total": str(total_fee),
                 "realized_pnl_net": str(net_pnl), "remaining_dust": str(expected_dust),
+                "other_trade_fees_debited_from_position": str(position_fee_debits),
                 "source": "verified Binance Demo private fills",
                 "daily_risk_state_saved": daily_risk_saved,
             })

@@ -6148,6 +6148,89 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertEqual(bot.risk_manager.entry_mode(), "EXIT_ONLY")
             self.assertEqual(bot.exchange.place_market_sell.call_count, 0)
 
+    def test_closed_demo_trade_review_replays_proven_cross_market_fees_once(self):
+        cases = ("missing", "duplicate", "broken_balance", "confirmed")
+        for case in cases:
+            with self.subTest(case=case), TemporaryDirectory() as persistence_dir:
+                config = BotConfig(dashboard_token="test_token")
+                config.exchange.paper_trading = True
+                config.exchange.paper_environment = "demo"
+                symbol = "BNB/USDT"
+                config.strategy.trading_pairs = [symbol]
+                bot = object.__new__(TradingBot)
+                bot.config = config
+                bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+                bot._cycle_lock = threading.Lock()
+                bot.exchange = Mock()
+                bot.exchange.is_fallback_simulated = False
+                bot.exchange.fetch_account_snapshot.return_value = ({"total": {"BNB": "0.0005"}}, [])
+                bought_at = datetime(2026, 1, 2, 8, tzinfo=timezone.utc)
+                sold_at = bought_at + timedelta(hours=4)
+                buy_id, sell_id = "100", "200"
+                bot.exchange.fetch_order.side_effect = [
+                    {"id": buy_id, "symbol": symbol, "side": "buy", "status": "closed",
+                     "filled": "1.002", "average": "500", "timestamp": int(bought_at.timestamp() * 1000)},
+                    {"id": sell_id, "symbol": symbol, "side": "sell", "status": "closed",
+                     "filled": "0.999", "average": "450", "timestamp": int(sold_at.timestamp() * 1000)},
+                ]
+                bot.exchange.fetch_order_trades.side_effect = [
+                    [{"order": buy_id, "symbol": symbol, "amount": "1.002",
+                      "fee": {"currency": "BNB", "cost": "0.001"}}],
+                    [{"order": sell_id, "symbol": symbol, "amount": "0.999",
+                      "fee": {"currency": "USDT", "cost": "0.45"}}],
+                ]
+                store = bot.risk_manager.store
+                store.write_state("baseline_asset_balances", {"BNB": "0.0005"})
+                store.append_trade({
+                    "action": "SELL", "symbol": symbol, "amount": 0.999, "entry_price": 500, "price": 450,
+                    "entry_time": bought_at.isoformat(), "timestamp": sold_at.isoformat(),
+                    "order_id": sell_id, "accounting_complete": False, "pnl": None,
+                })
+                store.append_event("sell_dust_reconciled", {
+                    "symbol": symbol, "buy_order_id": buy_id, "order_id": sell_id,
+                    "remaining_dust": "0.0005", "accounting_complete": False,
+                })
+                debits = [{
+                    "previous_baseline": "0.0001", "new_baseline": "0",
+                    "verified_fee_amount": "0.0011", "baseline_fee_amount": "0.0001",
+                    "position_fee_amount": "0.001", "expected_balance_before": "1.0011",
+                    "reported_balance": "1.000", "order_ids": ["301"],
+                }]
+                if case != "missing":
+                    debits.append({
+                        "previous_baseline": "0", "new_baseline": "0",
+                        "verified_fee_amount": "0.0005", "baseline_fee_amount": "0",
+                        "position_fee_amount": "0.0005", "expected_balance_before": "1.000",
+                        "reported_balance": "0.9998" if case == "broken_balance" else "0.9995",
+                        "order_ids": ["301" if case == "duplicate" else "302"],
+                    })
+                with closing(store._connect()) as conn:
+                    for offset, fee in enumerate(debits, start=1):
+                        fee.update({"asset": "BNB", "position_symbol": symbol,
+                                    "evidence": "complete Binance private fills matched saved terminal orders"})
+                        conn.execute("INSERT INTO audit_events(event_type, details_json, created_at) VALUES(?,?,?)",
+                                     ("verified_asset_fee_reconciled", json.dumps(fee),
+                                      (bought_at + timedelta(hours=offset)).isoformat()))
+                    conn.commit()
+
+                result = bot.reconcile_closed_external_trade(symbol, sell_id)
+                saved = store.list_trades()[0]
+                bot.exchange.place_market_sell.assert_not_called()
+                bot.exchange.place_market_buy.assert_not_called()
+                if case == "confirmed":
+                    self.assertTrue(result["success"], result["message"])
+                    self.assertTrue(saved["accounting_complete"])
+                    expected_fee = 0.45 + 0.001 * 500 * 0.999 / 1.001
+                    self.assertAlmostEqual(saved["fee"], expected_fee, places=8)
+                    self.assertAlmostEqual(saved["pnl"], (450 - 500) * 0.999 - expected_fee, places=8)
+                    audit = store.list_events(1, event_type="closed_trade_accounting_completed")[0]["details"]
+                    self.assertEqual(Decimal(audit["other_trade_fees_debited_from_position"]), Decimal("0.0015"))
+                else:
+                    self.assertFalse(result["success"], result["message"])
+                    self.assertIn("remaining balance", result["message"])
+                    self.assertFalse(saved["accounting_complete"])
+                    self.assertIsNone(saved["pnl"])
+
     def test_closed_demo_trade_review_recovers_when_runtime_history_is_missing(self):
         with TemporaryDirectory() as persistence_dir:
             cfg = BotConfig(dashboard_token="test_token")
