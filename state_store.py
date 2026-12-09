@@ -13,6 +13,7 @@ import threading
 import time
 from contextlib import closing
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 
@@ -38,6 +39,7 @@ class StateStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
     def _initialize(self):
@@ -49,6 +51,11 @@ class StateStore:
                     applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                     description TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS dashboard_sessions (
+                    digest TEXT PRIMARY KEY, role TEXT NOT NULL CHECK (role IN ('operator','viewer')),
+                    actor TEXT NOT NULL, idle_expires BIGINT NOT NULL, absolute_expires BIGINT NOT NULL,
+                    revoked_at BIGINT, binding TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS positions (symbol TEXT PRIMARY KEY, value_json TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS order_intents (
@@ -59,6 +66,14 @@ class StateStore:
                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 );
+                CREATE TABLE IF NOT EXISTS order_dispatches (
+                    attempt_id TEXT PRIMARY KEY, client_order_id TEXT NOT NULL
+                        REFERENCES order_intents(client_order_id),
+                    state TEXT NOT NULL CHECK (state IN ('PENDING','UNCERTAIN','NO_FILL','ACK')),
+                    exchange_order_id TEXT
+                );
+                CREATE INDEX IF NOT EXISTS order_dispatches_parent_idx
+                    ON order_dispatches(client_order_id);
                 CREATE TABLE IF NOT EXISTS audit_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL,
                     details_json TEXT NOT NULL,
@@ -152,6 +167,40 @@ class StateStore:
     def quick_check(self):
         with closing(self._connect()) as conn:
             return conn.execute("PRAGMA quick_check").fetchone()[0]
+
+
+    def issue_dashboard_session(self, digest, role, actor, now, idle_expires, absolute_expires, binding):
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM dashboard_sessions WHERE revoked_at IS NOT NULL OR idle_expires<=? "
+                         "OR absolute_expires<=?", (now, now))
+            count = conn.execute("SELECT COUNT(*) AS count FROM dashboard_sessions").fetchone()
+            if count["count"] >= 10000:
+                raise ValueError("Dashboard session capacity reached")
+            conn.execute("INSERT INTO dashboard_sessions(digest,role,actor,idle_expires,absolute_expires,binding) "
+                         "VALUES(?,?,?,?,?,?)", (digest, role, actor, idle_expires, absolute_expires, binding))
+            conn.commit()
+
+    def lookup_dashboard_session(self, digest, now, idle_expires=None):
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            valid = "digest=? AND revoked_at IS NULL AND idle_expires>? AND absolute_expires>?"
+            fields = "role,actor,idle_expires,absolute_expires,binding"
+            if idle_expires is None:
+                row = conn.execute("SELECT " + fields + " FROM dashboard_sessions WHERE " + valid,
+                                   (digest, now, now)).fetchone()
+            else:
+                row = conn.execute("UPDATE dashboard_sessions SET idle_expires=MIN(absolute_expires,?) WHERE "
+                                   + valid + " RETURNING " + fields,
+                                   (idle_expires, digest, now, now)).fetchone()
+            conn.commit()
+            return dict(row) if row else None
+
+    def revoke_dashboard_session(self, digest, now):
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE dashboard_sessions SET revoked_at=? WHERE digest=?", (now, digest))
+            conn.commit()
 
     def read_state(self, key):
         with closing(self._connect()) as conn:
@@ -254,21 +303,60 @@ class StateStore:
     def create_order_intent(self, client_order_id, symbol, side, amount, request):
         side_value = side.upper()
         amount_value = str(amount)
+        details = {"symbol": symbol, "side": side.lower(), "amount": str(amount), "state": "PENDING",
+                   "source": request.get("source", "unknown") if isinstance(request, dict) else "unknown"}
         with self._lock, closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "INSERT INTO order_intents(client_order_id,symbol,side,amount,state,request_json) VALUES(?,?,?,?,?,?)",
                 (client_order_id, symbol, side_value, amount_value, "PENDING", json.dumps(request, allow_nan=False)),
             )
+            conn.execute("INSERT INTO order_dispatches(attempt_id,client_order_id,state) VALUES(?,?,'PENDING')",
+                         (client_order_id, client_order_id))
+            conn.execute("INSERT INTO audit_events(event_type,details_json) VALUES(?,?)",
+                         ("order_status", json.dumps(details, allow_nan=False)))
             conn.commit()
-        try:
-            self.append_event("order_status", {
-                "symbol": symbol, "side": side_value.lower(), "amount": amount_value, "state": "PENDING",
-                "source": request.get("source", "unknown") if isinstance(request, dict) else "unknown",
-            })
-        except Exception:
-            # Audit visibility is best-effort; it must not block a safety-managed order flow.
-            pass
+
+    def list_order_dispatches(self, client_order_id):
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT * FROM order_dispatches WHERE client_order_id=? ORDER BY attempt_id",
+                                (client_order_id,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def claim_order_dispatch(self, client_order_id, attempt_id):
+        """Cross the irreversible send boundary once, before network I/O."""
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            order = conn.execute("SELECT state FROM order_intents WHERE client_order_id=?",
+                                 (client_order_id,)).fetchone()
+            if order is None or order["state"] != "SUBMITTED":
+                raise ValueError("Only an active intent may dispatch")
+            rows = conn.execute("SELECT attempt_id,state FROM order_dispatches WHERE client_order_id=?",
+                                (client_order_id,)).fetchall()
+            if not rows or any(row["state"] != ("PENDING" if row["attempt_id"] == attempt_id else "NO_FILL")
+                               for row in rows):
+                raise ValueError("Order attempt is already claimed or earlier outcome is unresolved")
+            conn.execute("INSERT INTO order_dispatches(attempt_id,client_order_id,state) VALUES(?,?,'PENDING') "
+                         "ON CONFLICT(attempt_id) DO NOTHING", (attempt_id, client_order_id))
+            cursor = conn.execute("UPDATE order_dispatches SET state='UNCERTAIN' WHERE attempt_id=? "
+                                  "AND client_order_id=? AND state='PENDING'", (attempt_id, client_order_id))
+            if cursor.rowcount != 1:
+                raise ValueError("Order attempt could not be claimed")
+            conn.commit()
+
+    def resolve_order_dispatch(self, client_order_id, attempt_id, *, zero_fill, exchange_order_id=None):
+        """Save affirmative venue evidence before a replacement can be sent."""
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute("UPDATE order_dispatches SET state=?,exchange_order_id=COALESCE(?,exchange_order_id) "
+                                  "WHERE attempt_id=? AND client_order_id=? AND state IN ('UNCERTAIN','ACK') "
+                                  "AND (exchange_order_id IS NULL OR ? IS NULL OR exchange_order_id=?)",
+                                  ("NO_FILL" if zero_fill else "ACK", exchange_order_id, attempt_id, client_order_id,
+                                   exchange_order_id, exchange_order_id))
+            if cursor.rowcount != 1:
+                raise ValueError("Order attempt is missing or venue identity conflicts")
+            conn.commit()
+
 
     def create_live_manual_order_intent(self, client_order_id, symbol, side, amount, request):
         """Persist an isolated manual-Live intent before any Binance order call."""
@@ -369,41 +457,46 @@ class StateStore:
             conn.execute("INSERT INTO live_manual_state(key,value_json) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json", (key, encoded))
             conn.commit()
 
-    def update_order(self, client_order_id, state, *, exchange_order_id=None, filled=None, average=None, response=None):
-        row = self.get_order(client_order_id)
-        if not row or state not in self.ORDER_TRANSITIONS.get(row["state"], set()):
-            raise ValueError("Invalid or missing order-state transition")
+    def update_order(self, client_order_id, state, *, exchange_order_id=None, filled=None,
+                     average=None, response=None, require_idle_dispatches=False):
         filled_value = str(filled) if filled is not None else None
         average_value = str(average) if average is not None else None
         with self._lock, closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("SELECT * FROM order_intents WHERE client_order_id=?", (client_order_id,)).fetchone()
+            row = dict(existing) if existing else None
+            if not row or state not in self.ORDER_TRANSITIONS.get(row["state"], set()):
+                raise ValueError("Invalid or missing order-state transition")
+            if require_idle_dispatches:
+                active = conn.execute("SELECT 1 FROM order_dispatches WHERE client_order_id=? "
+                                      "AND state IN ('UNCERTAIN','ACK') LIMIT 1",
+                                      (client_order_id,)).fetchone()
+                if active is not None or Decimal(row["filled"]) != 0:
+                    raise ValueError("Cannot retire an intent with active dispatches or recorded fills")
             conn.execute(
                 "UPDATE order_intents SET state=?,exchange_order_id=COALESCE(?,exchange_order_id),filled=COALESCE(?,filled),average=COALESCE(?,average),response_json=COALESCE(?,response_json),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE client_order_id=?",
                 (state, exchange_order_id, filled_value, average_value, json.dumps(response, allow_nan=False) if response is not None else None, client_order_id),
             )
+            details = {
+                "symbol": row["symbol"],
+                "side": row["side"].lower(),
+                "amount": row["amount"],
+                "state": state,
+            }
+            try:
+                request = row.get("request_json") or "{}"
+                if isinstance(request, str):
+                    request = json.loads(request)
+                details["source"] = request.get("source", "unknown") if isinstance(request, dict) else "unknown"
+            except (TypeError, ValueError, json.JSONDecodeError):
+                details["source"] = "unknown"
+            if filled_value is not None:
+                details["filled"] = filled_value
+            if average_value is not None:
+                details["average"] = average_value
+            conn.execute("INSERT INTO audit_events(event_type,details_json) VALUES(?,?)",
+                         ("order_status", json.dumps(details, allow_nan=False)))
             conn.commit()
-        details = {
-            "symbol": row["symbol"],
-            "side": row["side"].lower(),
-            "amount": row["amount"],
-            "state": state,
-        }
-        try:
-            request = row.get("request_json") or "{}"
-            if isinstance(request, str):
-                request = json.loads(request)
-            details["source"] = request.get("source", "unknown") if isinstance(request, dict) else "unknown"
-        except (TypeError, ValueError, json.JSONDecodeError):
-            details["source"] = "unknown"
-        if filled_value is not None:
-            details["filled"] = filled_value
-        if average_value is not None:
-            details["average"] = average_value
-        try:
-            self.append_event("order_status", details)
-        except Exception:
-            # Audit visibility is best-effort; the durable order state is authoritative.
-            pass
 
     def get_order(self, client_order_id):
         with closing(self._connect()) as conn:

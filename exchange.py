@@ -13,6 +13,7 @@ import time
 import threading
 from datetime import datetime, timezone
 from config import ExchangeConfig
+from execution import ReadBackoff
 
 logger = logging.getLogger("bot.exchange")
 
@@ -230,6 +231,23 @@ class ExchangeConnector:
         self._candle_sequence_issues = {}
         self.is_fallback_simulated = False
         self.fallback_reason = ""
+
+    def _read_market(self, client, method, *args, **kwargs):
+        # Keep the two market clients' cooldowns independent. No order or
+        # signed account request goes through this retry path.
+        if not hasattr(self, "_market_read_backoffs"):
+            self._market_read_backoffs = {}
+        key = id(client)
+        if key not in self._market_read_backoffs:
+            self._market_read_backoffs[key] = ReadBackoff()
+        return self._market_read_backoffs[key].run(
+            lambda: method(*args, **kwargs),
+            lambda exc: (
+                extract_ccxt_response_metadata(None, exc)[1]
+                or extract_ccxt_response_metadata(client, exc)[1]
+            ),
+            lambda: getattr(client, "last_response_headers", None),
+        )
 
     def _create_public_market_data_exchange(self):
         """Use Binance's unauthenticated public data API for candles in paper mode.
@@ -612,7 +630,7 @@ class ExchangeConnector:
         """Fetch L2 liquidity for entry preflight; unavailable means no entry."""
         with self._exchange_lock:
             try:
-                return self.exchange.fetch_order_book(symbol, limit=limit)
+                return self._read_market(self.exchange, self.exchange.fetch_order_book, symbol, limit=limit)
             except ccxt.BaseError as exc:
                 logger.error("Order book unavailable for %s (%s)", symbol, type(exc).__name__)
                 raise RuntimeError("Order book preflight is unavailable") from exc
@@ -681,9 +699,8 @@ class ExchangeConnector:
             try:
                 return self.exchange.fetch_order(None, symbol, {"origClientOrderId": client_order_id})
             except ccxt.OrderNotFound:
-                # A confirmed absence is distinct from an exchange outage or
-                # permission error and lets the caller safely reconcile a
-                # journaled intent with no accepted order.
+                # Not visible at lookup time. A preceding submit may still
+                # have reached matching; this does not prove non-acceptance.
                 return None
             except ccxt.BaseError as exc:
                 logger.error("Client-order reconciliation failed for %s (%s)", symbol, type(exc).__name__)
@@ -777,13 +794,13 @@ class ExchangeConnector:
             try:
                 data_exchange = getattr(self, "market_data_exchange", None) or self.exchange
                 if limit <= 1000:
-                    ohlcv = data_exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+                    ohlcv = self._read_market(data_exchange, data_exchange.fetch_ohlcv, symbol, timeframe, limit=limit)
                 else:
                     step_ms = int(float(data_exchange.parse_timeframe(timeframe)) * 1000)
                     if step_ms <= 0:
                         return []
                     page_size = 1000
-                    latest = data_exchange.fetch_ohlcv(symbol, timeframe, limit=page_size) or []
+                    latest = self._read_market(data_exchange, data_exchange.fetch_ohlcv, symbol, timeframe, limit=page_size) or []
                     candles_by_time = {int(row[0]): row for row in latest if isinstance(row, (list, tuple)) and len(row) >= 6}
                     if not candles_by_time:
                         return []
@@ -793,7 +810,8 @@ class ExchangeConnector:
                         if len(candles_by_time) >= limit:
                             break
                         since = first_timestamp - page_size * step_ms
-                        older = data_exchange.fetch_ohlcv(
+                        older = self._read_market(
+                            data_exchange, data_exchange.fetch_ohlcv,
                             symbol, timeframe, since=since, limit=page_size
                         ) or []
                         new_rows = [

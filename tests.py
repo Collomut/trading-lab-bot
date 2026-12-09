@@ -24,6 +24,7 @@ import math
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 
 # Isolate unit/integration tests from ambient developer .env or shell environment settings
@@ -57,6 +58,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
@@ -71,7 +73,7 @@ from bot_engine import TradingBot, manual_order_error_message
 from config import BotConfig, ExchangeConfig, RiskConfig, StrategyConfig
 from dashboard import (
     LOGIN_HTML, WebDashboard, dashboard_bind_host, verify_token, _friendly_account_reconciliation_issue,
-    _issue_dashboard_session, _dashboard_session_role, _revoke_dashboard_session,
+    _issue_dashboard_session, _session_digest, _SESSION_STORE,
 )
 from exchange import (
     AccountAccessError,
@@ -3659,6 +3661,38 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         self.assertNotEqual(first, different)
         self.assertLessEqual(len(first), 36)
 
+    def test_post_only_does_not_requote_from_conflicting_cancel_snapshot(self):
+        bot = object.__new__(TradingBot)
+        bot.config = SimpleNamespace(max_slippage_bps=30)
+        bot.exchange = Mock()
+        bot.exchange.get_order_book.return_value = {"bids": [[100, 1]]}
+        bot.exchange.place_post_only_limit_buy.return_value = {"id": "a", "status": "open", "filled": 0}
+        bot.exchange.fetch_order.return_value = {"id": "different", "status": "canceled", "filled": 0}
+        bot.exchange.fetch_order_by_client_id.return_value = None
+        with TemporaryDirectory() as directory:
+            store = StateStore(Path(directory) / "orders.db")
+            bot.risk_manager = SimpleNamespace(store=store)
+            with self.assertRaisesRegex(RuntimeError, "outcome remains unknown"):
+                bot._post_only_limit_chase_buy("BTC/USDT", ".01", "cancel-conflict")
+            client_id = bot._client_order_id("BTC/USDT", "buy", "cancel-conflict")
+            self.assertEqual(store.get_order(client_id)["state"], "UNKNOWN")
+            self.assertEqual(store.list_order_dispatches(client_id)[0]["exchange_order_id"], "a")
+            bot.exchange.place_post_only_limit_buy.assert_called_once()
+
+    def test_market_sell_missing_fill_cannot_restore_stop_from_zero_fill_assumption(self):
+        bot = object.__new__(TradingBot)
+        bot.exchange = Mock()
+        bot.exchange.place_market_sell.return_value = {"id": "a", "status": "canceled"}
+        with TemporaryDirectory() as directory:
+            store = StateStore(Path(directory) / "orders.db")
+            bot.risk_manager = SimpleNamespace(store=store, open_positions={})
+            with self.assertRaisesRegex(RuntimeError, "fill quantity is missing"):
+                bot._submit_market_order("BTC/USDT", "sell", ".01", "missing-fill")
+            client_id = bot._client_order_id("BTC/USDT", "sell", "missing-fill")
+            self.assertEqual(store.get_order(client_id)["state"], "UNKNOWN")
+            self.assertFalse(bot._sell_was_not_submitted("BTC/USDT", "missing-fill"))
+            self.assertFalse(bot._terminal_zero_fill({"id": "a", "status": "canceled"}))
+
     def test_post_only_chase_sends_unique_client_ids_per_requote(self):
         bot = object.__new__(TradingBot)
         bot.config = SimpleNamespace(max_slippage_bps=30)
@@ -3861,6 +3895,9 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
                 {"symbol": "SOL/USDT", "side": "buy", "amount": "6.917", "post_only": True},
             )
             store.update_order(client_id, "SUBMITTED")
+            # Fixture represents a journal written before the dispatch table existed.
+            with closing(store._connect()) as conn:
+                conn.execute("DELETE FROM order_dispatches WHERE client_order_id=?", (client_id,))
             bot.exchange = Mock()
             bot.exchange.fetch_order_by_client_id.side_effect = [
                 {"id": f"order-{i}", "status": "canceled", "filled": 0}
@@ -3917,6 +3954,9 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
                 {"symbol": "SOL/USDT", "side": "buy", "amount": "6.917", "post_only": True},
             )
             store.update_order(client_id, "SUBMITTED")
+            # Fixture represents a journal written before the dispatch table existed.
+            with closing(store._connect()) as conn:
+                conn.execute("DELETE FROM order_dispatches WHERE client_order_id=?", (client_id,))
             bot.exchange = Mock()
             bot.exchange.fetch_order_by_client_id.side_effect = [
                 {"id": "order-0", "status": "canceled", "filled": 0},
@@ -3930,6 +3970,155 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
 
             self.assertEqual(store.get_order(client_id)["state"], "SUBMITTED")
             self.assertEqual(len(store.unresolved_orders()), 1)
+
+    def test_order_intent_dispatch_and_audit_roll_back_together(self):
+        with TemporaryDirectory() as directory:
+            store = StateStore(Path(directory) / "orders.db")
+            with closing(store._connect()) as conn:
+                conn.execute("""CREATE TRIGGER test_audit_failure BEFORE INSERT ON audit_events
+                                BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END""")
+            with self.assertRaises(sqlite3.IntegrityError):
+                store.create_order_intent("intent-1", "BTC/USDT", "buy", "0.1", {})
+            reopened = StateStore(store.path)
+            self.assertIsNone(reopened.get_order("intent-1"))
+            self.assertEqual(reopened.list_order_dispatches("intent-1"), [])
+
+    def test_forced_exit_at_each_dispatch_boundary_preserves_recovery_evidence(self):
+        worker = dedent('''
+            import json
+            import os
+            import sys
+            from pathlib import Path
+            from state_store import StateStore
+
+            database, phase = sys.argv[1:]
+            store = StateStore(database)
+            if phase == "before_intent":
+                os._exit(22)
+            if phase == "between_intent_and_dispatch":
+                conn = store._connect()
+                conn.execute("""CREATE TRIGGER crash_before_dispatch BEFORE INSERT ON order_dispatches
+                                BEGIN SELECT kill_process(); END""")
+                conn.close()
+                connect = store._connect
+                def crash_connection():
+                    conn = connect()
+                    conn.create_function("kill_process", 0, lambda: os._exit(22))
+                    return conn
+                store._connect = crash_connection
+            store.create_order_intent("restart-order", "BTC/USDT", "buy", "0.1", {})
+            store.update_order("restart-order", "SUBMITTED")
+            if phase == "before_send":
+                os._exit(22)
+            store.claim_order_dispatch("restart-order", "restart-order")
+            order = {"id": "venue-order", "status": "closed", "filled": "0.1"}
+            Path(database).with_suffix(".venue.json").write_text(json.dumps(order), encoding="utf-8")
+            if phase == "after_send":
+                os._exit(22)
+            store.resolve_order_dispatch("restart-order", "restart-order", zero_fill=False, exchange_order_id="venue-order")
+            if phase == "after_ack":
+                os._exit(22)
+            store.update_order("restart-order", "FILLED", exchange_order_id="venue-order", filled="0.1", response=order)
+            os._exit(22)
+        ''')
+        phases = ("before_intent", "between_intent_and_dispatch", "before_send",
+                  "after_send", "after_ack", "after_status")
+        for phase in phases:
+            with self.subTest(phase=phase), TemporaryDirectory() as directory:
+                database = Path(directory) / "orders.db"
+                result = subprocess.run([sys.executable, "-c", worker, str(database), phase],
+                                        cwd=Path(__file__).parent, check=False, timeout=15)
+                self.assertEqual(result.returncode, 22)
+                store = StateStore(database)
+                bot = object.__new__(TradingBot)
+                bot.exchange = Mock()
+                bot.risk_manager = SimpleNamespace(store=store)
+                venue = database.with_suffix(".venue.json")
+                if not venue.exists():
+                    bot._reconcile_terminal_no_fill_order_intents()
+                    bot.exchange.fetch_order_by_client_id.assert_not_called()
+                    self.assertEqual(store.unresolved_orders(), [])
+                    if phase == "before_send":
+                        self.assertEqual(store.get_order("restart-order")["state"], "CANCELED")
+                    else:
+                        self.assertIsNone(store.get_order("restart-order"))
+                else:
+                    bot.exchange.fetch_order_by_client_id.return_value = json.loads(venue.read_text())
+                    with self.assertRaisesRegex(ValueError, "unresolved local order intent"):
+                        bot._reconcile_terminal_no_fill_order_intents()
+                    self.assertEqual(len(store.unresolved_orders()), 1)
+                    self.assertTrue(store.list_events(10, event_type="order_status"))
+                    bot.exchange.place_market_buy.assert_not_called()
+
+    def test_recovery_cannot_retire_an_intent_concurrently_claimed_for_dispatch(self):
+        with TemporaryDirectory() as directory:
+            store = StateStore(Path(directory) / "orders.db")
+            worker = StateStore(store.path)
+
+            for client_id in ("worker-first", "recovery-first"):
+                store.create_order_intent(client_id, "BTC/USDT", "buy", "0.1", {})
+                store.update_order(client_id, "SUBMITTED")
+                self.assertEqual(store.list_order_dispatches(client_id)[0]["state"], "PENDING")
+
+            worker.claim_order_dispatch("worker-first", "worker-first")
+            with self.assertRaisesRegex(ValueError, "active dispatches"):
+                store.update_order("worker-first", "CANCELED", require_idle_dispatches=True)
+            self.assertEqual(store.get_order("worker-first")["state"], "SUBMITTED")
+
+            store.update_order("recovery-first", "CANCELED", require_idle_dispatches=True)
+            with self.assertRaisesRegex(ValueError, "active intent"):
+                worker.claim_order_dispatch("recovery-first", "recovery-first")
+            self.assertEqual(store.list_order_dispatches("recovery-first")[0]["state"], "PENDING")
+
+    def test_market_timeout_after_acceptance_never_posts_again(self):
+        with TemporaryDirectory() as directory:
+            bot = object.__new__(TradingBot)
+            bot.exchange = Mock()
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=directory)
+            exchange_orders = {}
+
+            def send(symbol, amount, client_id):
+                self.assertNotIn(client_id, exchange_orders)
+                row = bot.risk_manager.store.list_order_dispatches(client_id)[0]
+                self.assertEqual(row["state"], "UNCERTAIN")
+                exchange_orders[client_id] = {"id": "venue-1", "status": "closed", "filled": amount}
+                raise ccxt.RequestTimeout("response lost")
+
+            bot.exchange.place_market_buy.side_effect = send
+            bot.exchange.fetch_order_by_client_id.side_effect = lambda client_id, symbol: exchange_orders[client_id]
+            _, client_id = bot._submit_market_order("BTC/USDT", "buy", "0.1", "closed-bar-5")
+            self.assertEqual(bot.risk_manager.store.get_order(client_id)["state"], "FILLED")
+            with self.assertRaises(sqlite3.IntegrityError):
+                bot._submit_market_order("BTC/USDT", "buy", "0.1", "closed-bar-5")
+            bot.exchange.place_market_buy.assert_called_once()
+
+    def test_restart_separates_unsent_from_invisible_dispatch_and_recovers_zero_fill(self):
+        with TemporaryDirectory() as directory:
+            store = StateStore(Path(directory) / "orders.db")
+            bot = object.__new__(TradingBot)
+            bot.exchange = Mock()
+            bot.risk_manager = SimpleNamespace(store=store)
+            store.create_order_intent("unsent", "BTC/USDT", "buy", "1", {})
+            store.update_order("unsent", "SUBMITTED")
+            bot._reconcile_terminal_no_fill_order_intents()
+            bot.exchange.fetch_order_by_client_id.assert_not_called()
+            self.assertEqual(store.get_order("unsent")["state"], "CANCELED")
+
+            store.create_order_intent("sent", "BTC/USDT", "buy", "1", {})
+            store.update_order("sent", "SUBMITTED")
+            store.claim_order_dispatch("sent", "sent")
+            bot.risk_manager.store = StateStore(store.path)
+            bot.exchange.fetch_order_by_client_id.return_value = None
+            with self.assertRaisesRegex(ValueError, "dispatch_not_visible_yet"):
+                bot._reconcile_terminal_no_fill_order_intents()
+            self.assertEqual(store.get_order("sent")["state"], "SUBMITTED")
+            with self.assertRaisesRegex(ValueError, "already claimed"):
+                bot.risk_manager.store.claim_order_dispatch("sent", "sent")
+            bot.exchange.fetch_order_by_client_id.return_value = {"id": "known", "status": "canceled", "filled": "0"}
+            bot._reconcile_terminal_no_fill_order_intents()
+            self.assertEqual(store.get_order("sent")["state"], "CANCELED")
+            self.assertEqual(store.unresolved_orders(), [])
+
 
     def test_only_confirmed_complete_fills_are_accepted(self):
         self.assertTrue(TradingBot._confirmed_full_fill({"status": "closed", "filled": 1.0}, 1.0))
@@ -5395,26 +5584,30 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.exchange.get_public_market_data_price.return_value = 100.0
             bot.exchange.amount_to_precision.side_effect = lambda _, amount: str(amount)
             bot.exchange.get_market_limits.return_value = {"active": True, "min_cost": 10.0}
-            bot.exchange.get_order_book.return_value = {"bids": [[99.9, 100.0]], "asks": [[100.0, 100.0]]}
+            bot.exchange.get_order_book.return_value = {"bids": [[99.98, 100.0]], "asks": [[100.0, 100.0]]}
             bot._has_correlated_open_position = Mock(return_value=(False, ""))
             bot._bot_managed_equity = Mock(return_value=20_000.0)
+            slip = Decimal(str(bot.config.max_slippage_bps)) / Decimal(10_000)
+            fee = Decimal("0.001")
+            worst_loss_per_unit = Decimal(100) * (1 + slip) * (1 + fee) - Decimal(96) * (1 - slip) * (1 - fee)
+            risk_limited_amount = Decimal(50) / worst_loss_per_unit
             bot._submit_market_order = Mock(return_value=({
-                "id": "cap-test", "status": "closed", "filled": "12.5", "average": "100",
+                "id": "cap-test", "status": "closed", "filled": str(risk_limited_amount), "average": "100",
                 "fees": [{"currency": "USDT", "cost": "0"}],
             }, "intent"))
             bot._resolve_fee_quote_cost = Mock(return_value=0.0)
             bot._place_and_persist_native_stop = Mock(return_value=True)
             bot._log_trade = Mock()
             bot.send_notification = Mock()
-            bot.risk_manager.store.create_order_intent("intent", "BTC/USDT", "buy", "12.5", {})
+            bot.risk_manager.store.create_order_intent("intent", "BTC/USDT", "buy", str(risk_limited_amount), {})
             bot.risk_manager.store.update_order("intent", "SUBMITTED")
-            bot.risk_manager.store.update_order("intent", "FILLED", filled="12.5", average="100")
+            bot.risk_manager.store.update_order("intent", "FILLED", filled=str(risk_limited_amount), average="100")
             with patch.object(bot, "_post_fill_stop_risk", wraps=bot._post_fill_stop_risk) as post_check:
                 bot._handle_buy_signal(TradeSignal(Signal.BUY, "BTC/USDT", 0.85, "fixture", {
                     "strategy": "macro_donchian_ema72", "atr": 2.0, "swing_low_5": 96.0,
                 }))
 
-            self.assertEqual(bot._submit_market_order.call_args.args[2], Decimal("12.5"))
+            self.assertEqual(bot._submit_market_order.call_args.args[2], risk_limited_amount)
             self.assertEqual(post_check.call_args.args[-1], 50.0)
             self.assertFalse(bot.risk_manager._is_halted)
 
@@ -5431,12 +5624,12 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.exchange.get_usdt_balance.return_value = 10000.0
             bot.exchange.get_current_price.return_value = 100.0
             bot.exchange.get_public_market_data_price.return_value = 99.9
-            bot.exchange.amount_to_precision.return_value = "10"
+            bot.exchange.amount_to_precision.return_value = "9.9"
             bot.exchange.get_market_limits.return_value = {"min_amount": 0.1, "min_cost": 10.0, "active": True}
-            bot.exchange.get_order_book.return_value = {"bids": [[99.9, 100.0]], "asks": [[100.0, 100.0]]}
+            bot.exchange.get_order_book.return_value = {"bids": [[99.98, 100.0]], "asks": [[100.0, 100.0]]}
             bot._has_correlated_open_position = lambda _symbol: (False, "")
             buy_order = {
-                "id": "buy-1", "status": "closed", "filled": "10", "average": "105.0",
+                "id": "buy-1", "status": "closed", "filled": "9.9", "average": "105.0",
                 "fees": [{"currency": "USDT", "cost": "1"}],
             }
             bot._submit_market_order = Mock(return_value=(buy_order, "cb-1"))
@@ -5558,16 +5751,16 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.exchange.get_usdt_balance.return_value = 10000.0
             bot.exchange.get_current_price.return_value = 100.0
             bot.exchange.get_public_market_data_price.return_value = 99.0
-            bot.exchange.amount_to_precision.return_value = "10"
+            bot.exchange.amount_to_precision.return_value = "9.9"
             bot.exchange.get_market_limits.return_value = {
                 "min_amount": 0.1, "min_cost": 10.0, "active": True,
             }
             bot.exchange.get_order_book.return_value = {
-                "bids": [[99.9, 100.0]], "asks": [[100.0, 100.0]],
+                "bids": [[99.98, 100.0]], "asks": [[100.0, 100.0]],
             }
             bot._has_correlated_open_position = lambda _symbol: (False, "")
             buy_order = {
-                "id": "ema72-buy-1", "status": "closed", "filled": "10",
+                "id": "ema72-buy-1", "status": "closed", "filled": "9.9",
                 "average": "100", "fees": [{"currency": "USDT", "cost": "1"}],
             }
             bot._submit_market_order = Mock(return_value=(buy_order, "ema72-client-1"))
@@ -5576,12 +5769,12 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.send_notification = Mock()
             bot._log_trade = Mock()
             bot.risk_manager.store.create_order_intent(
-                "ema72-client-1", "BTC/USDT", "buy", "10", {"test": True}
+                "ema72-client-1", "BTC/USDT", "buy", "9.9", {"test": True}
             )
             bot.risk_manager.store.update_order("ema72-client-1", "SUBMITTED")
             bot.risk_manager.store.update_order(
                 "ema72-client-1", "FILLED", exchange_order_id="ema72-buy-1",
-                filled="10", average="100",
+                filled="9.9", average="100",
             )
 
             signal = TradeSignal(
@@ -5633,7 +5826,7 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             }
             bot._has_correlated_open_position = lambda _symbol: (False, "")
             order = {
-                "id": "cap-fit-buy", "status": "closed", "filled": "9.99",
+                "id": "cap-fit-buy", "status": "closed", "filled": "9.96",
                 "average": "100.02", "fees": [{"currency": "USDT", "cost": "1.0"}],
             }
             bot._submit_market_order = Mock(return_value=(order, "cap-fit-client"))
@@ -5642,12 +5835,12 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.send_notification = Mock()
             bot._log_trade = Mock()
             bot.risk_manager.store.create_order_intent(
-                "cap-fit-client", "BTC/USDT", "buy", "9.99", {"test": True}
+                "cap-fit-client", "BTC/USDT", "buy", "9.96", {"test": True}
             )
             bot.risk_manager.store.update_order("cap-fit-client", "SUBMITTED")
             bot.risk_manager.store.update_order(
                 "cap-fit-client", "FILLED", exchange_order_id="cap-fit-buy",
-                filled="9.99", average="100.02",
+                filled="9.96", average="100.02",
             )
 
             bot._handle_buy_signal(TradeSignal(
@@ -5657,8 +5850,9 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
 
             bot._submit_market_order.assert_called_once()
             submitted_amount = Decimal(str(bot._submit_market_order.call_args.args[2]))
-            self.assertEqual(submitted_amount, Decimal("9.99"))
-            self.assertLessEqual(submitted_amount * Decimal("100.02"), Decimal("1000"))
+            self.assertEqual(submitted_amount, Decimal("9.96"))
+            expected_fill_ceiling = Decimal("100.02") * (1 + Decimal(str(cfg.max_slippage_bps)) / 10000)
+            self.assertLessEqual(submitted_amount * expected_fill_ceiling, Decimal("1000"))
             self.assertIn("BTC/USDT", bot.risk_manager.open_positions)
             self.assertFalse(bot.risk_manager._is_halted)
 
@@ -5675,12 +5869,12 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.exchange.get_usdt_balance.return_value = 10000.0
             bot.exchange.get_current_price.return_value = 100.0
             bot.exchange.get_public_market_data_price.return_value = 100.2
-            bot.exchange.amount_to_precision.return_value = "4.75"
+            bot.exchange.amount_to_precision.return_value = "4.17"
             bot.exchange.get_market_limits.return_value = {"min_amount": 0.1, "min_cost": 10.0, "active": True}
-            bot.exchange.get_order_book.return_value = {"bids": [[99.9, 100.0]], "asks": [[100.0, 100.0]]}
+            bot.exchange.get_order_book.return_value = {"bids": [[99.98, 100.0]], "asks": [[100.0, 100.0]]}
             bot._has_correlated_open_position = lambda _symbol: (False, "")
             buy_order = {
-                "id": "recovery-buy-1", "status": "closed", "filled": "4.75",
+                "id": "recovery-buy-1", "status": "closed", "filled": "4.17",
                 "average": "100", "fees": [{"currency": "USDT", "cost": "1"}],
             }
             bot._submit_market_order = Mock(return_value=(buy_order, "recovery-client-1"))
@@ -5689,12 +5883,12 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.send_notification = Mock()
             bot._log_trade = Mock()
             bot.risk_manager.store.create_order_intent(
-                "recovery-client-1", "BTC/USDT", "buy", "4.75", {"test": True}
+                "recovery-client-1", "BTC/USDT", "buy", "4.17", {"test": True}
             )
             bot.risk_manager.store.update_order("recovery-client-1", "SUBMITTED")
             bot.risk_manager.store.update_order(
                 "recovery-client-1", "FILLED", exchange_order_id="recovery-buy-1",
-                filled="4.75", average="100",
+                filled="4.17", average="100",
             )
 
             signal = TradeSignal(
@@ -5710,7 +5904,7 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
                 position.amount, position.entry_price, position.stop_loss_price,
                 position.entry_fee_quote, 20.0,
             )
-            self.assertEqual(risk, Decimal("20.00"))
+            self.assertEqual(risk, Decimal("17.68"))
             self.assertTrue(within_cap)
             self.assertFalse(bot.risk_manager._is_halted)
             self.assertEqual(bot._place_and_persist_native_stop.call_args.kwargs["fallback_sl"], 96.0)
@@ -7203,10 +7397,13 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertTrue(verify_token(req_header, "secret123"))
 
         # 4. Cookie Token
-        session_id = _issue_dashboard_session("operator")
-        req_cookie = make_mocked_request("GET", "/api/status", headers={"Cookie": f"dashboard_session={session_id}"})
         with patch.dict(os.environ, {"DASHBOARD_TOKEN": "secret123"}):
+            session_id = _issue_dashboard_session("operator", "owner", store=self.dashboard.app[_SESSION_STORE])
+            req_cookie = make_mocked_request("GET", "/api/status", app=self.dashboard.app,
+                                             headers={"Cookie": f"dashboard_session={session_id}"})
             self.assertTrue(verify_token(req_cookie, "secret123"))
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "rotated-token"}):
+            self.assertFalse(verify_token(req_cookie, "rotated-token"))
 
         # 5. Invalid Token
         req_bad = make_mocked_request("GET", "/api/status", headers={"Authorization": "Bearer wrong"})
@@ -7215,25 +7412,67 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertFalse(verify_token(req_query, "secret123"))
         self.assertFalse(verify_token(req_bearer, ""))
 
+    def test_durable_session_survives_restart_requires_csrf_and_revokes(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from dashboard import _SESSION_STORE, dashboard_auth
+
+        async def exercise(path):
+            desk = object.__new__(WebDashboard)
+
+            async def protected(_):
+                return web.json_response({"ok": True})
+
+            def make_app():
+                app = web.Application(middlewares=[dashboard_auth])
+                app[_SESSION_STORE] = StateStore(path)
+                app.router.add_post("/api/login", desk.handle_login)
+                app.router.add_post("/logout", desk.handle_logout)
+                app.router.add_get("/api/status", protected)
+                app.router.add_post("/api/control", protected)
+                return app
+
+            async with TestClient(TestServer(make_app())) as client:
+                login = await client.post("/api/login", data={"token": "local-test-dashboard-token"},
+                                          allow_redirects=False)
+                self.assertEqual(login.status, 302)
+                session = login.cookies["dashboard_session"].value
+                csrf = login.cookies["dashboard_csrf"].value
+                self.assertNotEqual(session, csrf)
+            headers = {"Cookie": f"dashboard_session={session}; dashboard_csrf={csrf}"}
+            async with TestClient(TestServer(make_app())) as client:
+                origin = str(client.make_url("/")).rstrip("/")
+                self.assertEqual((await client.get("/api/status", headers=headers)).status, 200)
+                self.assertEqual((await client.post("/api/control", headers=headers | {"Origin": origin})).status, 403)
+                authorized = headers | {"Origin": origin, "X-CSRF-Token": csrf}
+                self.assertEqual((await client.post("/api/control", headers=authorized)).status, 200)
+                self.assertEqual((await client.get("/logout", headers=headers)).status, 405)
+                self.assertEqual((await client.post("/logout", headers=authorized, allow_redirects=False)).status, 302)
+                self.assertEqual((await client.get("/api/status", headers=headers)).status, 401)
+
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"DASHBOARD_TOKEN": "local-test-dashboard-token"}):
+            asyncio.run(exercise(Path(directory) / "sessions.db"))
+
     def test_dashboard_sessions_expire_and_logout_revokes_immediately(self):
         now = 1_800_000_000
-        session_id = _issue_dashboard_session("viewer", now=now)
-        self.assertEqual(_dashboard_session_role(session_id, now=now), "viewer")
-        # Authenticated activity renews the 30-minute idle timeout.
-        self.assertEqual(_dashboard_session_role(session_id, now=now + 29 * 60), "viewer")
-        self.assertEqual(_dashboard_session_role(session_id, now=now + 58 * 60), "viewer")
-        self.assertIsNone(_dashboard_session_role(session_id, now=now + 88 * 60))
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"DASHBOARD_TOKEN": "test-token"}):
+            store = StateStore(Path(directory) / "sessions.db")
+            def issue():
+                return _session_digest(_issue_dashboard_session("operator", "owner", store=store, now=now))
 
-        # Renewal cannot carry a session beyond its 12-hour absolute lifetime.
-        session_id = _issue_dashboard_session("operator", now=now)
-        for offset in range(29 * 60, 12 * 60 * 60, 29 * 60):
-            self.assertEqual(_dashboard_session_role(session_id, now=now + offset), "operator")
-        self.assertEqual(_dashboard_session_role(session_id, now=now + 12 * 60 * 60 - 1), "operator")
-        self.assertIsNone(_dashboard_session_role(session_id, now=now + 12 * 60 * 60))
-
-        session_id = _issue_dashboard_session("operator", now=now)
-        _revoke_dashboard_session(session_id)
-        self.assertIsNone(_dashboard_session_role(session_id, now=now + 1))
+            session = issue()
+            for offset in (0, 29 * 60, 58 * 60):
+                self.assertEqual(store.lookup_dashboard_session(session, now + offset, now + offset + 1800)["role"],
+                                 "operator")
+            self.assertIsNone(store.lookup_dashboard_session(session, now + 88 * 60))
+            session = issue()
+            for offset in range(29 * 60, 12 * 60 * 60, 29 * 60):
+                self.assertIsNotNone(store.lookup_dashboard_session(session, now + offset, now + offset + 1800))
+            self.assertIsNotNone(store.lookup_dashboard_session(session, now + 12 * 60 * 60 - 1))
+            self.assertIsNone(store.lookup_dashboard_session(session, now + 12 * 60 * 60))
+            session = issue()
+            store.revoke_dashboard_session(session, now + 1)
+            self.assertIsNone(store.lookup_dashboard_session(session, now + 1))
 
     def test_viewer_status_projection_omits_account_and_trade_data(self):
         projected = WebDashboard._viewer_safe_status({
@@ -7272,31 +7511,30 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
     def test_viewer_middleware_blocks_private_pages_and_all_mutations(self):
         from dashboard import dashboard_auth
 
-        session_id = _issue_dashboard_session("viewer")
         async def endpoint(request):
             return web.Response(text=request.get("dashboard_role", "missing"))
 
-        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
-            private = make_mocked_request("GET", "/positions", headers={"Cookie": f"dashboard_session={session_id}"})
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token", "DASHBOARD_VIEWER_TOKEN": "viewer-token"}):
+            private = make_mocked_request("GET", "/positions", headers={"X-Dashboard-Token": "viewer-token"})
             response = _run_immediate_async_handler(dashboard_auth(private, endpoint))
             self.assertEqual(response.status, 403)
 
-            experiments = make_mocked_request("GET", "/experiments", headers={"Cookie": f"dashboard_session={session_id}"})
+            experiments = make_mocked_request("GET", "/experiments", headers={"X-Dashboard-Token": "viewer-token"})
             response = _run_immediate_async_handler(dashboard_auth(experiments, endpoint))
             self.assertEqual(response.status, 403)
 
             for path in ("/analytics", "/api/analytics"):
                 private_analytics = make_mocked_request(
-                    "GET", path, headers={"Cookie": f"dashboard_session={session_id}"}
+                    "GET", path, headers={"X-Dashboard-Token": "viewer-token"}
                 )
                 response = _run_immediate_async_handler(dashboard_auth(private_analytics, endpoint))
                 self.assertEqual(response.status, 403, path)
 
-            mutation = make_mocked_request("POST", "/api/manual-demo-buy", headers={"Cookie": f"dashboard_session={session_id}"})
+            mutation = make_mocked_request("POST", "/api/manual-demo-buy", headers={"X-Dashboard-Token": "viewer-token"})
             response = _run_immediate_async_handler(dashboard_auth(mutation, endpoint))
             self.assertEqual(response.status, 403)
 
-            public = make_mocked_request("GET", "/api/status", headers={"Cookie": f"dashboard_session={session_id}"})
+            public = make_mocked_request("GET", "/api/status", headers={"X-Dashboard-Token": "viewer-token"})
             response = _run_immediate_async_handler(dashboard_auth(public, endpoint))
             self.assertEqual(response.status, 200)
             self.assertEqual(response.text, "viewer")
@@ -7304,7 +7542,6 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
     def test_viewer_cannot_reach_any_live_workspace_page_or_api(self):
         from dashboard import dashboard_auth
 
-        session_id = _issue_dashboard_session("viewer")
         async def endpoint(request):
             return web.Response(text="must not be reached")
 
@@ -7312,11 +7549,11 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             "/live", "/live/trade-desk", "/live/positions", "/live/orders", "/live/activity",
             "/live/account", "/api/live/status", "/api/live/orders", "/api/live/positions", "/api/live/activity",
         )
-        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token", "LIVE_ACCESS_TOKEN": "live-token"}):
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token", "DASHBOARD_VIEWER_TOKEN": "viewer-token", "LIVE_ACCESS_TOKEN": "live-token"}):
             for path in paths:
                 method = "POST" if path == "/api/live/orders" else "GET"
                 request = make_mocked_request(
-                    method, path, headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={session_id}"}
+                    method, path, headers={"Host": "localhost:8080", "X-Dashboard-Token": "viewer-token"}
                 )
                 response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
                 self.assertEqual(response.status, 403, path)
@@ -7334,9 +7571,9 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             "LIVE_ACCESS_TOKEN": "ignored-legacy-live-token",
         }
         for role in ("operator", "viewer"):
-            session_id = _issue_dashboard_session(role)
+            token = env["DASHBOARD_TOKEN" if role == "operator" else "DASHBOARD_VIEWER_TOKEN"]
             request = make_mocked_request(
-                "GET", "/live", headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={session_id}"}
+                "GET", "/live", headers={"Host": "localhost:8080", "X-Dashboard-Token": token}
             )
             with patch.dict(os.environ, env):
                 response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
@@ -7344,7 +7581,7 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertEqual(response.text, "operator")
                 dashboard_request = make_mocked_request(
-                    "GET", "/", headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={session_id}"}
+                    "GET", "/", headers={"Host": "localhost:8080", "X-Dashboard-Token": token}
                 )
                 with patch.dict(os.environ, env):
                     dashboard_response = _run_immediate_async_handler(dashboard_auth(dashboard_request, endpoint))
@@ -7392,14 +7629,17 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertNotIn("body", safe)
 
     def test_authenticated_actions_write_actor_and_result_without_credentials(self):
-        from dashboard import dashboard_auth
+        from dashboard import _csrf_token, _SESSION_STORE, dashboard_auth
 
-        session_id = _issue_dashboard_session("operator")
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "owner-token"}):
+            session_id = _issue_dashboard_session("operator", "owner", store=self.dashboard.app[_SESSION_STORE])
+        csrf = _csrf_token(session_id)
         request = make_mocked_request(
             "POST", "/api/test-action?private=query",
             headers={
                 "Host": "localhost:8080", "Origin": "http://localhost:8080",
-                "Cookie": f"dashboard_session={session_id}",
+                "Cookie": f"dashboard_session={session_id}; dashboard_csrf={csrf}",
+                "X-CSRF-Token": csrf,
                 "User-Agent": "Audit test browser",
             },
             app=self.dashboard.app,
@@ -7478,12 +7718,11 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         async def endpoint(_request):
             return web.Response(text="should not be reached")
 
-        session_id = _issue_dashboard_session("viewer")
         with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token", "DASHBOARD_VIEWER_TOKEN": "viewer-token"}):
             for path in ("/access-logs", "/api/access-logs"):
                 request = make_mocked_request(
                     "GET", path,
-                    headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={session_id}"},
+                    headers={"Host": "localhost:8080", "X-Dashboard-Token": "viewer-token"},
                 )
                 response = _run_immediate_async_handler(dashboard_auth(request, endpoint))
                 self.assertEqual(response.status, 403, path)
@@ -7561,15 +7800,13 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
     def test_dashboard_owner_and_viewer_pages_do_not_link_into_live(self):
         from dashboard import dashboard_auth
 
-        operator_session = _issue_dashboard_session("operator")
-        viewer_session = _issue_dashboard_session("viewer")
-        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token", "DASHBOARD_VIEWER_TOKEN": "viewer-token"}):
             owner_request = make_mocked_request(
-                "GET", "/", headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={operator_session}"}
+                "GET", "/", headers={"Host": "localhost:8080", "X-Dashboard-Token": "operator-token"}
             )
             owner = _run_immediate_async_handler(dashboard_auth(owner_request, self.dashboard.handle_index))
             viewer_request = make_mocked_request(
-                "GET", "/", headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={viewer_session}"}
+                "GET", "/", headers={"Host": "localhost:8080", "X-Dashboard-Token": "viewer-token"}
             )
             viewer = _run_immediate_async_handler(dashboard_auth(viewer_request, self.dashboard.handle_index))
         self.assertIn('href="/live" data-live-switch', owner.text)
@@ -7658,12 +7895,11 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
     def test_viewer_glossary_uses_role_aware_navigation(self):
         from dashboard import dashboard_auth
 
-        session_id = _issue_dashboard_session("viewer")
         request = make_mocked_request(
             "GET", "/terms",
-            headers={"Host": "localhost:8080", "Cookie": f"dashboard_session={session_id}"},
+            headers={"Host": "localhost:8080", "X-Dashboard-Token": "viewer-token"},
         )
-        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token", "DASHBOARD_VIEWER_TOKEN": "viewer-token"}):
             response = _run_immediate_async_handler(
                 dashboard_auth(request, self.dashboard.handle_terms)
             )
@@ -7671,7 +7907,7 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertIn('<body data-dashboard-role="viewer">', response.text)
         self.assertIn('class="viewer-access-banner">Viewer access</div>', response.text)
-        self.assertIn('class="session-logout" href="/logout"', response.text)
+        self.assertIn('class="session-logout" type="button"', response.text)
         self.assertNotIn('href="/access-logs"', response.text)
         self.assertIn("no-store", response.headers["Cache-Control"])
         stylesheet = (Path("templates") / "app.css").read_text(encoding="utf-8")
@@ -7698,7 +7934,7 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         async def endpoint(request):
             return web.Response(text="protected content")
 
-        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token"}):
+        with patch.dict(os.environ, {"DASHBOARD_TOKEN": "operator-token", "DASHBOARD_VIEWER_TOKEN": "viewer-token"}):
             for path in ("/", "/terms", "/strategy", "/trade-desk", "/health/readiness"):
                 request = make_mocked_request("GET", path, headers={"Host": "localhost:8080"})
                 response = _run_immediate_async_handler(dashboard_auth(request, endpoint))

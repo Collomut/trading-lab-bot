@@ -1,4 +1,31 @@
 (() => {
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const source = input instanceof Request ? input : null;
+    const url = new URL(source ? source.url : input, location.href);
+    const method = (init?.method || source?.method || "GET").toUpperCase();
+    if (url.origin !== location.origin || ["GET", "HEAD", "OPTIONS"].includes(method)) {
+      return nativeFetch(input, init);
+    }
+    const name = location.protocol === "https:" ? "__Host-dashboard_csrf=" : "dashboard_csrf=";
+    const cookie = document.cookie.split("; ").find(value => value.startsWith(name));
+    if (!cookie) return nativeFetch(input, init);
+    const headers = new Headers(init?.headers || source?.headers);
+    headers.set("X-CSRF-Token", cookie.slice(name.length));
+    return nativeFetch(input, { ...init, headers, mode: "same-origin" });
+  };
+  const logout = document.querySelector("[data-dashboard-logout]");
+  logout?.addEventListener("click", async () => {
+    logout.disabled = true;
+    try {
+      const response = await fetch("/logout", { method: "POST" });
+      if (!response.ok) throw new Error("Sign-out failed");
+      location.assign("/");
+    } catch {
+      logout.textContent = "Retry sign-out";
+      logout.disabled = false;
+    }
+  });
   const storageKey = 'trading-lab-theme';
   const root = document.documentElement;
   const buttons = [...document.querySelectorAll('[data-theme-toggle]')];

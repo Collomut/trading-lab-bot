@@ -1,0 +1,207 @@
+{
+  "starting_equity_usdt": 10000.0,
+  "max_positions": 3,
+  "max_gross_exposure_pct": 20.0,
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "ADAUSDT",
+    "DOGEUSDT",
+    "LINKUSDT"
+  ],
+  "method": "Fixed rules, chronological windows, next hourly open, stop first, flatten after archive gaps, 5 bps full spread assumed",
+  "costs_bps": {
+    "base": {
+      "fee_per_side": 10,
+      "slippage_per_side": 5,
+      "full_spread": 5
+    },
+    "stress": {
+      "fee_per_side": 20,
+      "slippage_per_side": 10,
+      "full_spread": 5
+    }
+  },
+  "filter_assumption": "approximate 10 USDT at stop; unrounded quantities",
+  "signal_counts_by_window": {
+    "2022_bear_chop": 58,
+    "2023_recovery": 91,
+    "2024_trend": 88,
+    "2025_volatility": 68,
+    "2026_review": 68,
+    "continuous_2022_2026": 373
+  },
+  "windows": {
+    "2022_bear_chop": {
+      "base": {
+        "trades": 22,
+        "net_usdt": -236.71,
+        "win_rate_pct": 22.73,
+        "profit_factor": 0.594,
+        "max_drawdown_pct": 5.013,
+        "sharpe_annualized_utc_daily": -0.994,
+        "expectancy_usdt": -10.76,
+        "period_end_liquidations": 0,
+        "peak_locked": true,
+        "missing_hours": 0,
+        "meets_handover_thresholds": false
+      },
+      "stress": {
+        "trades": 21,
+        "net_usdt": -318.42,
+        "win_rate_pct": 14.29,
+        "profit_factor": 0.46,
+        "max_drawdown_pct": 5.058,
+        "sharpe_annualized_utc_daily": -1.301,
+        "expectancy_usdt": -15.16,
+        "period_end_liquidations": 0,
+        "peak_locked": true,
+        "missing_hours": 0,
+        "meets_handover_thresholds": false
+      }
+    },
+    "2023_recovery": {
+      "base": {
+        "trades": 58,
+        "net_usdt": -115.09,
+        "win_rate_pct": 32.76,
+        "profit_factor": 0.909,
+        "max_drawdown_pct": 4.56,
+        "sharpe_annualized_utc_daily": -0.28,
+        "expectancy_usdt": -1.98,
+        "period_end_liquidations": 0,
+        "peak_locked": false,
+        "missing_hours": 1,
+        "meets_handover_thresholds": false
+      },
+      "stress": {
+        "trades": 26,
+        "net_usdt": -360.65,
+        "win_rate_pct": 23.08,
+        "profit_factor": 0.478,
+        "max_drawdown_pct": 5.076,
+        "sharpe_annualized_utc_daily": -1.483,
+        "expectancy_usdt": -13.87,
+        "period_end_liquidations": 0,
+        "peak_locked": true,
+        "missing_hours": 1,
+        "meets_handover_thresholds": false
+      }
+    },
+    "2024_trend": {
+      "base": {
+        "trades": 41,
+        "net_usdt": -204.14,
+        "win_rate_pct": 29.27,
+        "profit_factor": 0.805,
+        "max_drawdown_pct": 5.255,
+        "sharpe_annualized_utc_daily": -0.566,
+        "expectancy_usdt": -4.98,
+        "period_end_liquidations": 0,
+        "peak_locked": true,
+        "missing_hours": 0,
+        "meets_handover_thresholds": false
+      },
+      "stress": {
+        "trades": 35,
+        "net_usdt": -169.94,
+        "win_rate_pct": 28.57,
+        "profit_factor": 0.813,
+        "max_drawdown_pct": 5.148,
+        "sharpe_annualized_utc_daily": -0.474,
+        "expectancy_usdt": -4.86,
+        "period_end_liquidations": 0,
+        "peak_locked": true,
+        "missing_hours": 0,
+        "meets_handover_thresholds": false
+      }
+    },
+    "2025_volatility": {
+      "base": {
+        "trades": 16,
+        "net_usdt": -483.24,
+        "win_rate_pct": 12.5,
+        "profit_factor": 0.025,
+        "max_drawdown_pct": 5.103,
+        "sharpe_annualized_utc_daily": -2.925,
+        "expectancy_usdt": -30.2,
+        "period_end_liquidations": 0,
+        "peak_locked": true,
+        "missing_hours": 0,
+        "meets_handover_thresholds": false
+      },
+      "stress": {
+        "trades": 16,
+        "net_usdt": -452.62,
+        "win_rate_pct": 6.25,
+        "profit_factor": 0.11,
+        "max_drawdown_pct": 5.055,
+        "sharpe_annualized_utc_daily": -2.437,
+        "expectancy_usdt": -28.29,
+        "period_end_liquidations": 0,
+        "peak_locked": true,
+        "missing_hours": 0,
+        "meets_handover_thresholds": false
+      }
+    },
+    "2026_review": {
+      "base": {
+        "trades": 40,
+        "net_usdt": -228.35,
+        "win_rate_pct": 20.0,
+        "profit_factor": 0.747,
+        "max_drawdown_pct": 4.023,
+        "sharpe_annualized_utc_daily": -0.781,
+        "expectancy_usdt": -5.71,
+        "period_end_liquidations": 0,
+        "peak_locked": false,
+        "missing_hours": 0,
+        "meets_handover_thresholds": false
+      },
+      "stress": {
+        "trades": 41,
+        "net_usdt": -247.14,
+        "win_rate_pct": 24.39,
+        "profit_factor": 0.746,
+        "max_drawdown_pct": 4.287,
+        "sharpe_annualized_utc_daily": -0.751,
+        "expectancy_usdt": -6.03,
+        "period_end_liquidations": 0,
+        "peak_locked": false,
+        "missing_hours": 0,
+        "meets_handover_thresholds": false
+      }
+    },
+    "continuous_2022_2026": {
+      "base": {
+        "trades": 22,
+        "net_usdt": -236.71,
+        "win_rate_pct": 22.73,
+        "profit_factor": 0.594,
+        "max_drawdown_pct": 5.013,
+        "sharpe_annualized_utc_daily": -0.448,
+        "expectancy_usdt": -10.76,
+        "period_end_liquidations": 0,
+        "peak_locked": true,
+        "missing_hours": 1,
+        "meets_handover_thresholds": false
+      },
+      "stress": {
+        "trades": 21,
+        "net_usdt": -318.42,
+        "win_rate_pct": 14.29,
+        "profit_factor": 0.46,
+        "max_drawdown_pct": 5.058,
+        "sharpe_annualized_utc_daily": -0.586,
+        "expectancy_usdt": -15.16,
+        "period_end_liquidations": 0,
+        "peak_locked": true,
+        "missing_hours": 1,
+        "meets_handover_thresholds": false
+      }
+    }
+  }
+}

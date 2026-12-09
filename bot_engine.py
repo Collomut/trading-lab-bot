@@ -37,6 +37,7 @@ from risk_manager import RiskManager, TradeRecord
 from shadow_strategy import CANDIDATE_ID, evaluate_shadow_candidate
 from regime_router import evaluate_regime_router
 from shadow_ledger import ShadowLedger
+from capital_sizing import MAX_ALLOCATION, MAX_POSITIONS, MAX_SPREAD_BPS
 
 logger = logging.getLogger("bot.engine")
 ESTIMATED_TAKER_FEE_RATE = 0.001
@@ -762,6 +763,16 @@ class TradingBot:
         digest = hashlib.sha256(f"{symbol}|{side}|{decision_key}".encode()).hexdigest()[:28]
         return f"cb{digest}"
 
+    @staticmethod
+    def _require_order_identity(order, client_id, exchange_id=None):
+        if not isinstance(order, dict) or not order.get("id"):
+            raise RuntimeError("Exchange did not return a verifiable order identity")
+        if exchange_id is not None and str(order["id"]) != str(exchange_id):
+            raise RuntimeError("Exchange returned a different order identity")
+        returned_client_id = order.get("clientOrderId")
+        if returned_client_id and str(returned_client_id) != client_id:
+            raise RuntimeError("Exchange returned a different client order identity")
+
     def _submit_market_order(self, symbol: str, side: str, amount, decision_key: str):
         """Journal before POST and persist every known/ambiguous exchange outcome."""
         amount_decimal = Decimal(str(amount))
@@ -784,22 +795,20 @@ class TradingBot:
             request,
         )
         self.risk_manager.store.update_order(client_id, "SUBMITTED")
+        submit = self.exchange.place_market_buy if side == "buy" else self.exchange.place_market_sell
+        self.risk_manager.store.claim_order_dispatch(client_id, client_id)
         try:
-            submit = self.exchange.place_market_buy if side == "buy" else self.exchange.place_market_sell
             order = submit(symbol, format(amount_decimal, "f"), client_id)
+            self._require_order_identity(order, client_id)
         except Exception as submit_error:
             self.risk_manager.store.update_order(client_id, "UNKNOWN")
             try:
                 order = self.exchange.fetch_order_by_client_id(client_id, symbol)
-                if not order:
-                    raise RuntimeError("order was not returned by reconciliation")
-            except Exception as reconcile_error:
+                self._require_order_identity(order, client_id)
+            except Exception:
                 raise RuntimeError("Order submission outcome remains unknown; operator reconciliation required") from submit_error
-        if not order:
-            self.risk_manager.store.update_order(client_id, "REJECTED", response={"result": "rejected_without_order"})
-            self.risk_manager.store.mark_order_applied(client_id)
-            self.risk_manager.halt(f"{side.title()} order was rejected for {symbol}; operator review required")
-            return None, client_id
+        self.risk_manager.store.resolve_order_dispatch(client_id, client_id, zero_fill=False,
+                                                       exchange_order_id=str(order["id"]))
         raw_status = str(order.get("status", "")).lower()
         filled = order.get("filled") or 0
         filled_decimal = Decimal(str(filled))
@@ -818,7 +827,9 @@ class TradingBot:
             else:
                 self.exchange.cancel_order(order_id, symbol)
                 try:
-                    order = self.exchange.fetch_order(order_id, symbol)
+                    confirmed = self.exchange.fetch_order(order_id, symbol)
+                    self._require_order_identity(confirmed, client_id, exchange_id=order_id)
+                    order = confirmed
                     raw_status = str(order.get("status", "")).lower()
                     filled = order.get("filled") or 0
                     filled_decimal = Decimal(str(filled))
@@ -833,6 +844,13 @@ class TradingBot:
                 state = "PARTIALLY_FILLED"
         if state in {"FILLED", "CANCELED", "EXPIRED"} and Decimal(str(filled)) > 0 and Decimal(str(filled)) < amount_decimal * Decimal("0.99999999"):
             state = "PARTIAL_CLOSED"
+        if (order.get("filled") is None or not filled_decimal.is_finite()
+                or not 0 <= filled_decimal <= amount_decimal or state == "FILLED" and filled_decimal == 0):
+            self.risk_manager.store.update_order(client_id, "UNKNOWN")
+            raise RuntimeError("Exchange fill quantity is missing or invalid")
+        if self._terminal_zero_fill(order):
+            self.risk_manager.store.resolve_order_dispatch(client_id, client_id, zero_fill=True,
+                                                           exchange_order_id=str(order["id"]))
         average = order.get("average") or order.get("price")
         self.risk_manager.store.update_order(
             client_id, state, exchange_order_id=order.get("id"),
@@ -896,11 +914,13 @@ class TradingBot:
                 # for the intent journal, but send a distinct id each re-quote.
                 attempt_client_id = client_id if attempt == 0 else f"{client_id}{attempt}"
                 last_attempt_client_id = attempt_client_id
+                self.risk_manager.store.claim_order_dispatch(client_id, attempt_client_id)
                 try:
                     order = self.exchange.place_post_only_limit_buy(
                         symbol, format(amount_decimal, "f"), format(best_bid, "f"), attempt_client_id
                     )
                 except PostOnlyOrderRejected:
+                    self.risk_manager.store.resolve_order_dispatch(client_id, attempt_client_id, zero_fill=True)
                     # Binance confirmed this quote never entered the book.
                     # The bot closes the intent with no fill. The manual desk
                     # can continue its existing bounded re-quote flow.
@@ -923,11 +943,9 @@ class TradingBot:
                     )
                     order = None
                     continue
-                if not order:
-                    self.risk_manager.store.update_order(client_id, "REJECTED", response={"result": "post_only_rejected_without_order"})
-                    self.risk_manager.store.mark_order_applied(client_id)
-                    self.risk_manager.halt(f"Buy order was rejected for {symbol}; operator review required")
-                    return None, client_id
+                self._require_order_identity(order, attempt_client_id)
+                self.risk_manager.store.resolve_order_dispatch(client_id, attempt_client_id, zero_fill=False,
+                                                               exchange_order_id=str(order["id"]))
                 raw_status = str(order.get("status", "")).lower()
                 if raw_status in {"closed", "canceled", "cancelled", "rejected", "expired"}:
                     break
@@ -947,14 +965,14 @@ class TradingBot:
                     confirmed = self.exchange.fetch_order(order_id, symbol)
                 except Exception as exc:
                     raise RuntimeError("post-only cancellation outcome could not be verified") from exc
-                if not isinstance(confirmed, dict):
-                    raise RuntimeError("post-only cancellation returned no order state")
+                self._require_order_identity(confirmed, attempt_client_id, exchange_id=order_id)
                 confirmed_status = str(confirmed.get("status", "")).lower()
                 confirmed_filled = Decimal(str(confirmed.get("filled") or 0))
                 if (not confirmed_filled.is_finite() or confirmed_filled < 0
                         or confirmed_filled > amount_decimal):
                     raise RuntimeError("exchange returned an invalid fill amount after cancellation")
-                if confirmed_status not in {"closed", "canceled", "cancelled", "rejected", "expired"}:
+                if (confirmed.get("filled") is None
+                        or confirmed_status not in {"closed", "canceled", "cancelled", "rejected", "expired"}):
                     # Do not place another quote while this one might still fill.
                     self.risk_manager.store.update_order(
                         client_id, "UNKNOWN", exchange_order_id=order_id,
@@ -967,6 +985,10 @@ class TradingBot:
                     raise RuntimeError("post-only order remains open or its exchange state is unknown")
                 order = confirmed
                 raw_status = confirmed_status
+                if (confirmed_filled == 0 and confirmed.get("filled") is not None
+                        and confirmed_status in {"canceled", "cancelled", "rejected", "expired"}):
+                    self.risk_manager.store.resolve_order_dispatch(client_id, attempt_client_id, zero_fill=True,
+                                                                   exchange_order_id=order_id)
                 if confirmed_filled > 0:
                     # A partial fill is already real inventory. Stop the chase and
                     # let the normal position/risk path manage only that quantity.
@@ -981,8 +1003,9 @@ class TradingBot:
             raw_status = str(order.get("status", "")).lower()
             filled = order.get("filled") or 0
             filled_decimal = Decimal(str(filled))
-            if not filled_decimal.is_finite() or filled_decimal < 0 or filled_decimal > amount_decimal:
-                raise RuntimeError("exchange returned an invalid fill amount")
+            if (order.get("filled") is None or not filled_decimal.is_finite()
+                    or not 0 <= filled_decimal <= amount_decimal or raw_status == "closed" and filled_decimal == 0):
+                raise RuntimeError("Exchange fill quantity is missing or invalid")
             state = {
                 "closed": "FILLED", "open": "OPEN", "new": "OPEN",
                 "partially_filled": "PARTIALLY_FILLED", "canceled": "CANCELED",
@@ -1001,7 +1024,7 @@ class TradingBot:
                 client_id, state, exchange_order_id=order.get("id"),
                 filled=filled, average=average, response=order,
             )
-            if state in {"CANCELED", "REJECTED", "EXPIRED"}:
+            if state in {"CANCELED", "REJECTED", "EXPIRED"} and filled_decimal == 0:
                 # A verified zero-fill maker entry is aborted cleanly.
                 self.risk_manager.store.mark_order_applied(client_id)
                 logger.info("Post-only entry for %s not filled (state %s); no position opened", symbol, state)
@@ -1018,13 +1041,16 @@ class TradingBot:
                 self.risk_manager.store.update_order(client_id, "UNKNOWN")
             try:
                 order = self.exchange.fetch_order_by_client_id(last_attempt_client_id, symbol)
-                if not order:
-                    raise RuntimeError("order was not returned by reconciliation")
+                self._require_order_identity(order, last_attempt_client_id)
                 status = str(order.get("status", "")).lower()
-                filled = Decimal(str(order.get("filled") or 0))
+                filled = Decimal(str(order.get("filled")))
                 if (status not in {"closed", "canceled", "cancelled", "rejected", "expired"}
-                        or not filled.is_finite() or filled < 0 or filled > amount_decimal):
+                        or not filled.is_finite() or not 0 <= filled <= amount_decimal
+                        or status == "closed" and filled == 0):
                     raise RuntimeError("reconciled post-only order is not terminal")
+                self.risk_manager.store.resolve_order_dispatch(
+                    client_id, last_attempt_client_id, zero_fill=filled == 0, exchange_order_id=str(order["id"]),
+                )
                 if filled >= amount_decimal * Decimal("0.99999999"):
                     state = "FILLED"
                     order = {**order, "status": "closed"}
@@ -1753,21 +1779,38 @@ class TradingBot:
             # The maker chase used the stable parent id plus suffixes 1-4. Check
             # every possible order so an old still-working requote can never be
             # hidden by a canceled final attempt.
-            candidate_ids = [client_id]
-            if str(intent.get("side", "")).upper() == "BUY" and request.get("post_only") is True:
-                candidate_ids.extend(f"{client_id}{attempt}" for attempt in range(1, 5))
+            dispatches = self.risk_manager.store.list_order_dispatches(client_id)
+            recorded = ({row["attempt_id"]: row for row in dispatches} if isinstance(dispatches, list) else {})
+            if recorded:
+                candidate_ids = [attempt_id for attempt_id, row in recorded.items()
+                                 if row["state"] in {"UNCERTAIN", "ACK"}]
+            else:
+                candidate_ids = [client_id]
+                if str(intent.get("side", "")).upper() == "BUY" and request.get("post_only") is True:
+                    candidate_ids.extend(f"{client_id}{attempt}" for attempt in range(1, 5))
             found_orders = []
+            verified_dispatches = []
             seen_exchange_ids = set()
             for candidate_id in candidate_ids:
                 try:
                     order = self.exchange.fetch_order_by_client_id(candidate_id, symbol)
                 except Exception as exc:
                     raise unresolved(f"order_lookup_failed:{type(exc).__name__}") from exc
+                if not order and recorded:
+                    exchange_id = recorded[candidate_id].get("exchange_order_id")
+                    if exchange_id:
+                        order = self.exchange.fetch_order(exchange_id, symbol)
+                    if not order:
+                        raise unresolved("dispatch_not_visible_yet")
                 if not order:
                     continue
                 if not isinstance(order, dict):
                     raise unresolved("invalid_exchange_order_response")
                 exchange_id = str(order.get("id") or "")
+                claimed_id = recorded.get(candidate_id, {}).get("exchange_order_id")
+                if recorded and (not exchange_id or claimed_id and claimed_id != exchange_id
+                                 or exchange_id in seen_exchange_ids):
+                    raise unresolved("dispatch_exchange_identity_conflict")
                 if exchange_id and exchange_id in seen_exchange_ids:
                     continue
                 if exchange_id:
@@ -1785,8 +1828,10 @@ class TradingBot:
                         or not filled.is_finite() or filled != 0):
                     raise unresolved(f"attempt_not_confirmed_zero_fill:{status or 'unknown'}")
                 found_orders.append(order)
+                if recorded:
+                    verified_dispatches.append((candidate_id, exchange_id))
 
-            if not found_orders and intent.get("exchange_order_id"):
+            if not found_orders and not recorded and intent.get("exchange_order_id"):
                 # Fallback for exchanges that cannot resolve by client id while
                 # retaining a persisted exchange order id.
                 try:
@@ -1804,20 +1849,25 @@ class TradingBot:
                     raise unresolved(f"exchange_id_not_confirmed_zero_fill:{status or 'unknown'}")
                 found_orders.append(order)
 
-            # No matching client order is also safe only because the private
-            # exchange lookup returned a confirmed not-found result for every
-            # id. Account balances and open orders are checked separately in
-            # this same reconciliation pass before it is allowed to complete.
+            # An exchange lookup can lag matching. Only an unclaimed intent
+            # or affirmative terminal zero-fill evidence can be retired.
+            if not recorded and intent["state"] != "PENDING":
+                if not found_orders or (request.get("post_only") is True and len(found_orders) != len(candidate_ids)):
+                    raise unresolved("legacy_dispatch_lacks_terminal_evidence")
             final_state = "CANCELED" if intent.get("state") != "PENDING" else "REJECTED"
             response = {
-                "result": "exchange_confirmed_no_fill",
+                "result": "exchange_confirmed_no_fill" if found_orders else "locally_proven_unsent_or_rejected",
                 "orders_checked": len(candidate_ids),
                 "orders_found": len(found_orders),
             }
+            for attempt_id, exchange_id in verified_dispatches:
+                self.risk_manager.store.resolve_order_dispatch(
+                    client_id, attempt_id, zero_fill=True, exchange_order_id=exchange_id,
+                )
             self.risk_manager.store.update_order(
                 client_id, final_state,
                 exchange_order_id=(found_orders[-1].get("id") if found_orders else intent.get("exchange_order_id")),
-                filled="0", response=response,
+                filled="0", response=response, require_idle_dispatches=True,
             )
             self.risk_manager.store.mark_order_applied(client_id)
             self.risk_manager.store.append_event("order_reconciled_no_fill", {
@@ -2586,11 +2636,11 @@ class TradingBot:
     def _terminal_zero_fill(order: dict) -> bool:
         """Whether an exit is conclusively terminal with no fill to protect against."""
         if not isinstance(order, dict) or str(order.get("status", "")).lower() not in {
-            "closed", "canceled", "rejected", "expired",
+            "canceled", "cancelled", "rejected", "expired",
         }:
             return False
         try:
-            filled = Decimal(str(order.get("filled") or 0))
+            filled = Decimal(str(order.get("filled")))
             return filled.is_finite() and filled == 0
         except (InvalidOperation, TypeError, ValueError):
             return False
@@ -2956,10 +3006,12 @@ class TradingBot:
         # so entry sizing and the daily-loss gate agree with the equity halt.
         # Fall back to free cash when an equity snapshot is unavailable (e.g. in
         # isolated tests or before the first reconciliation).
+        exposure_snapshot_available = True
         try:
             entry_equity = float(self._bot_managed_equity())
         except Exception:
             entry_equity = usdt_balance
+            exposure_snapshot_available = False
 
         # Keep the downtrend experiment to one position across the portfolio.
         recovery_candidate = (
@@ -2990,6 +3042,12 @@ class TradingBot:
         if not can_trade:
             logger.info(f"⏸ Trade blocked for {symbol}: {reason}")
             return block_entry(str(reason))
+
+        if not is_manual_operator:
+            if len(self.risk_manager.open_positions) >= MAX_POSITIONS:
+                return block_entry(f"The automated portfolio is at its {MAX_POSITIONS}-position limit.")
+            if self.risk_manager.open_positions and not exposure_snapshot_available:
+                return block_entry("A fresh managed exposure snapshot is required before adding another position.")
 
         correlated, correlation_reason = self._has_correlated_open_position(symbol)
         override_measured_correlation = (
@@ -3063,7 +3121,7 @@ class TradingBot:
         amount = self.risk_manager.calculate_position_size(
             entry_equity, current_price, stop_loss_price,
             risk_multiplier=risk_multiplier,
-            entry_fee_rate=0.001 if recovery_candidate else 0.0,
+            entry_fee_rate=0.0 if is_manual_operator else ESTIMATED_TAKER_FEE_RATE,
         )
         custom_quote_amount = indicators.get("manual_custom_quote_amount")
         if is_manual_operator and custom_quote_amount is not None:
@@ -3085,16 +3143,19 @@ class TradingBot:
             if not best_bid.is_finite() or not best_ask.is_finite() or best_bid <= 0 or best_ask < best_bid:
                 raise ValueError("Invalid top of book")
             spread_bps = (best_ask - best_bid) / ((best_ask + best_bid) / 2) * Decimal(10000)
-            if spread_bps > Decimal(str(self.config.max_spread_bps)):
-                logger.info("Entry blocked for %s: spread %.2f bps exceeds configured limit", symbol, spread_bps)
+            spread_limit = self.config.max_spread_bps
+            if not is_manual_operator:
+                spread_limit = min(spread_limit, MAX_SPREAD_BPS)
+            if spread_bps > Decimal(str(spread_limit)):
+                logger.info("Entry blocked for %s: spread %.2f bps exceeds the %.2f bps limit", symbol, spread_bps, spread_limit)
                 return block_entry(
-                    f"Spread is {spread_bps:.1f} bps; the configured limit is {self.config.max_spread_bps:.1f} bps."
+                    f"Spread is {spread_bps:.1f} bps; the entry limit is {spread_limit:.1f} bps."
                 )
             # Market-buy exposure is paid at the ask, while the initial sizing
             # uses the latest trade price. Fit the final exchange-precision
             # quantity to both existing caps instead of discarding a valid
             # signal when that small price difference crosses a cap boundary.
-            fee_rate = Decimal("0.001") if recovery_candidate else Decimal("0")
+            fee_rate = Decimal("0") if is_manual_operator else Decimal(str(ESTIMATED_TAKER_FEE_RATE))
             # Use the smaller basis for both preflight and fill validation.
             # Existing positions still count toward managed equity and exposure.
             risk_cap = (
@@ -3102,8 +3163,21 @@ class TradingBot:
                 * Decimal(str(self.config.risk.max_risk_per_trade))
                 / Decimal(100) * Decimal(str(risk_multiplier))
             )
-            exposure_cap = Decimal(str(entry_equity)) * Decimal(str(self.config.risk.position_size_pct)) / Decimal(100)
-            risk_per_unit = abs(Decimal(str(current_price)) - Decimal(str(stop_loss_price))) + Decimal(str(current_price)) * fee_rate
+            equity_quote = Decimal(str(entry_equity))
+            free_quote = Decimal(str(usdt_balance))
+            exposure_cap = equity_quote * Decimal(str(self.config.risk.position_size_pct)) / Decimal(100)
+            estimated_entry = best_ask
+            stop = Decimal(str(stop_loss_price))
+            risk_per_unit = abs(Decimal(str(current_price)) - stop)
+            if not is_manual_operator:
+                # Free USDT can exclude reserved funds. Subtracting it from
+                # managed equity conservatively bounds current exposure.
+                current_exposure = (max(Decimal(0), equity_quote - free_quote)
+                                    if self.risk_manager.open_positions else Decimal(0))
+                exposure_cap = min(exposure_cap, equity_quote * Decimal(str(MAX_ALLOCATION)) - current_exposure)
+                slip = Decimal(str(self.config.max_slippage_bps)) / Decimal(10_000)
+                estimated_entry = max(best_ask, Decimal(str(current_price))) * (1 + slip)
+                risk_per_unit = estimated_entry * (1 + fee_rate) - stop * (1 - slip) * (1 - fee_rate)
             if risk_per_unit <= 0 or risk_cap <= 0 or exposure_cap <= 0:
                 logger.info("Entry blocked for %s: configured risk or exposure budget is unavailable", symbol)
                 return block_entry("Configured risk or position-size limit is invalid.")
@@ -3115,7 +3189,8 @@ class TradingBot:
                 )
                 amount_cap = min(amount, exposure_cap / best_ask, manual_cash_cap / best_ask)
             else:
-                amount_cap = min(amount, risk_cap / risk_per_unit, exposure_cap / best_ask)
+                amount_cap = min(amount, risk_cap / risk_per_unit, exposure_cap / estimated_entry,
+                                 free_quote / (estimated_entry * (1 + fee_rate)))
             if amount_cap < amount:
                 adjusted_amount = Decimal(str(self.exchange.amount_to_precision(symbol, amount_cap)))
                 if not adjusted_amount.is_finite() or adjusted_amount <= 0 or adjusted_amount > amount_cap:
@@ -3151,13 +3226,8 @@ class TradingBot:
                 if max_cost and needed_quote > Decimal(str(max_cost)):
                     return block_entry(f"Order exceeds Binance Demo's maximum value of {max_cost} USDT.")
                 return block_entry("Binance Demo has disabled this market or rejected its quantity limits.")
-            rounded_risk = amount * abs(Decimal(str(current_price)) - Decimal(str(stop_loss_price)))
-            # The experimental recovery route must enforce its reduced cap
-            # before submission as well as after the exchange fill. Include
-            # estimated entry commission so quantity rounding cannot consume
-            # the entire stop-risk budget before the order is placed.
-            fee_reserve = amount * Decimal(str(current_price)) * fee_rate
-            if rounded_risk + fee_reserve > risk_cap or needed_quote > exposure_cap:
+            rounded_risk = amount * risk_per_unit
+            if rounded_risk > risk_cap or amount * estimated_entry > exposure_cap:
                 if is_manual_operator and custom_quote_amount is not None and needed_quote <= exposure_cap:
                     # Custom sizing bypasses only the bot's per-trade size; the
                     # configured per-position notional cap remains mandatory.
@@ -3316,8 +3386,12 @@ class TradingBot:
             actual_risk_cap = risk_cap
             risk_within_cap = False
             if position:
+                cost_reserve = entry_fee_quote
+                if not is_manual_operator:
+                    stop_notional = Decimal(str(fill_amount)) * Decimal(str(position.stop_loss_price))
+                    cost_reserve += float(stop_notional * (1 - (1 - slip) * (1 - fee_rate)))
                 actual_stop_risk, risk_within_cap = self._post_fill_stop_risk(
-                    fill_amount, fill_price, position.stop_loss_price, entry_fee_quote, float(actual_risk_cap)
+                    fill_amount, fill_price, position.stop_loss_price, cost_reserve, float(actual_risk_cap)
                 )
             if not position or actual_stop_risk is None:
                 self.risk_manager.halt(f"Post-fill risk could not be validated for {symbol}; reconcile position and stop")
