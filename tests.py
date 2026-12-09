@@ -1023,6 +1023,75 @@ class TestTechnicalIndicatorsAndStrategies(unittest.TestCase):
 # 3. Risk Management & Execution Limits Suite
 # ==============================================================================
 
+class TestVSRRRegimeClassifier(unittest.TestCase):
+
+    @staticmethod
+    def _features(adx, *, close=110, atr=10):
+        return pd.DataFrame({"close": close, "sma100": 100, "adx14": adx, "atr14": atr, "atr60": 10})
+
+    @staticmethod
+    def _bars():
+        index = pd.date_range("2025-01-01", periods=104, freq="1D", tz="UTC")
+        close = np.linspace(100.0, 150.0, len(index))
+        return pd.DataFrame({"high": close + 1, "low": close - 1, "close": close}, index=index)
+
+    def test_t1_single_adx_spike_does_not_switch_regime(self):
+        from research.vsrr_backtest import _label_btc_regimes
+
+        regimes = _label_btc_regimes(self._features([17, 17, 20, 26, 20, 26, 26]))
+        self.assertEqual(regimes["regime"].tolist(),
+                         ["defensive", "ranging", "ranging", "ranging", "ranging", "ranging", "trending"])
+
+    def test_t2_adx_dead_zone_and_sma_equality_hold_prior_regime(self):
+        from research.vsrr_backtest import _label_btc_regimes
+
+        regimes = _label_btc_regimes(self._features([26, 26, 18, 20, 25, 10, 10],
+                                                   close=[110, 110, 110, 110, 110, 100, 100]))
+        self.assertEqual(regimes["regime"].tolist(), ["defensive"] + ["trending"] * 6)
+
+    def test_t3_atr_override_at_more_than_1_3_times_average_halves_exposure(self):
+        from research.vsrr_backtest import _label_btc_regimes
+
+        for adx, active in ((26, "trending"), (15, "ranging")):
+            with self.subTest(active=active):
+                regimes = _label_btc_regimes(self._features([adx] * 4, atr=[10, 13, 13.01, 10]))
+                self.assertEqual(regimes["volatility_override"].tolist(), [False, False, True, False])
+                self.assertEqual(regimes["exposure_multiplier"].tolist(), [0.0, 1.0, 0.5, 1.0])
+                self.assertEqual(regimes["regime"].tolist(), ["defensive"] + [active] * 3)
+
+    def test_below_sma_switches_to_defensive_even_in_adx_dead_zone(self):
+        from research.vsrr_backtest import _label_btc_regimes
+
+        regimes = _label_btc_regimes(self._features([26, 26, 20, 20], close=[110, 110, 90, 90]))
+        self.assertEqual(regimes["regime"].tolist(), ["defensive", "trending", "trending", "defensive"])
+        self.assertEqual(regimes["exposure_multiplier"].tolist(), [0.0, 1.0, 1.0, 0.0])
+
+    def test_regime_uses_only_closed_bars_and_has_defensive_warm_up(self):
+        from research.vsrr_backtest import classify_btc_regime
+
+        bars = self._bars()
+        cutoff = bars.index[100] + pd.Timedelta(hours=23)
+        expected = classify_btc_regime(bars.iloc[:100], as_of=cutoff)
+        bars.loc[bars.index[100]:, "close"] = np.inf
+        actual = classify_btc_regime(bars, as_of=cutoff)
+        pd.testing.assert_frame_equal(actual, expected)
+        self.assertEqual(actual.index[-1], bars.index[100])
+        self.assertTrue(actual["regime"].eq("defensive").all())
+
+        bars = self._bars()
+        second_signal_close = bars.index[101]
+        ready = classify_btc_regime(bars, as_of=second_signal_close)
+        self.assertEqual(ready.index[-1], second_signal_close)
+        self.assertEqual(ready.iloc[-1]["regime"], "trending")
+
+    def test_regime_rejects_missing_closed_days(self):
+        from research.vsrr_backtest import classify_btc_regime
+
+        bars = self._bars()
+        with self.assertRaisesRegex(ValueError, "missing UTC day"):
+            classify_btc_regime(bars.drop(bars.index[50]), as_of=bars.index[-1])
+
+
 class TestRiskManagementAndExecutionLimits(unittest.TestCase):
     """Verifies mathematical position sizing, break-even & trailing stops, fee netting, and circuit breakers."""
 
