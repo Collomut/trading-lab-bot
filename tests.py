@@ -60,7 +60,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import ccxt
 import numpy as np
@@ -3715,7 +3715,7 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         self.assertEqual(len(sent_ids), 2)
         self.assertEqual(sent_ids[0], client_id)
         self.assertNotEqual(sent_ids[0], sent_ids[1])
-        bot.exchange.cancel_order.assert_called_once_with("a", "BTC/USDT")
+        bot.exchange.cancel_order_snapshot.assert_called_once_with("a", "BTC/USDT", restriction="ONLY_NEW")
         bot.exchange.fetch_order.assert_called_once_with("a", "BTC/USDT")
 
     def test_manual_post_only_chase_requotes_definite_binance_rejection(self):
@@ -3774,12 +3774,12 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         bot.risk_manager = Mock()
         bot.risk_manager.store.get_order.return_value = {"state": "SUBMITTED"}
 
-        with self.assertRaisesRegex(RuntimeError, "outcome remains unknown"):
+        with patch("bot_engine.time.sleep"), self.assertRaisesRegex(RuntimeError, "outcome remains unknown"):
             bot._post_only_limit_chase_buy("SOL/USDT", "0.01", "bot-candle-1", max_requotes=2)
 
         client_id = bot._client_order_id("SOL/USDT", "buy", "bot-candle-1")
         bot.exchange.place_post_only_limit_buy.assert_called_once()
-        bot.exchange.fetch_order_by_client_id.assert_called_once_with(client_id, "SOL/USDT")
+        self.assertEqual(bot.exchange.fetch_order_by_client_id.call_args_list, [call(client_id, "SOL/USDT")] * 3)
         bot.risk_manager.store.update_order.assert_called_with(client_id, "UNKNOWN")
         bot.risk_manager.store.mark_order_applied.assert_not_called()
 
@@ -3827,7 +3827,7 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
 
         self.assertIsNone(order)
         self.assertEqual(bot.exchange.place_post_only_limit_buy.call_count, 2)
-        self.assertEqual(bot.exchange.cancel_order.call_count, 2)
+        self.assertEqual(bot.exchange.cancel_order_snapshot.call_count, 2)
         self.assertEqual(bot.exchange.fetch_order.call_count, 2)
         bot.risk_manager.store.update_order.assert_called_with(
             client_id, "CANCELED", exchange_order_id="b", filled=Decimal("0.0"),
@@ -4070,6 +4070,152 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
                 worker.claim_order_dispatch("recovery-first", "recovery-first")
             self.assertEqual(store.list_order_dispatches("recovery-first")[0]["state"], "PENDING")
 
+    def test_market_dispatch_retry_recovers_delayed_visibility_without_resubmission(self):
+        symbol = "BTC/USDT"
+        with TemporaryDirectory() as directory, patch("bot_engine.time.sleep") as sleep:
+            bot = object.__new__(TradingBot)
+            store = StateStore(Path(directory) / "orders.db")
+            bot.risk_manager = SimpleNamespace(store=store, open_positions={})
+            bot.exchange = Mock()
+            bot.exchange.place_market_buy.side_effect = TimeoutError("accepted but response was lost")
+            client_id = bot._client_order_id(symbol, "buy", "late-visible")
+            observed_states = []
+
+            def lookup(client_id, _symbol):
+                observed_states.append(store.get_order(client_id)["state"])
+                if len(observed_states) == 1:
+                    return None
+                return {"id": "venue-order", "status": "closed", "filled": "1"}
+
+            bot.exchange.fetch_order_by_client_id.side_effect = lookup
+            _, returned_id = bot._submit_market_order(symbol, "buy", "1", "late-visible")
+            self.assertEqual(returned_id, client_id)
+            self.assertEqual(observed_states, ["UNKNOWN", "UNKNOWN"])
+            self.assertEqual(store.get_order(client_id)["state"], "FILLED")
+            sleep.assert_called_once_with(2)
+            bot.exchange.place_market_buy.assert_called_once()
+
+    def test_market_dispatch_stays_unknown_when_fill_appears_after_retry_budget(self):
+        symbol = "BTC/USDT"
+        with TemporaryDirectory() as directory, patch("bot_engine.time.sleep"):
+            bot = object.__new__(TradingBot)
+            store = StateStore(Path(directory) / "orders.db")
+            bot.risk_manager = SimpleNamespace(store=store, open_positions={})
+            bot.exchange = Mock()
+            bot.exchange.place_market_buy.side_effect = TimeoutError("accepted but response was lost")
+            bot.exchange.fetch_order_by_client_id.side_effect = [
+                None, None, None, {"id": "venue-order", "status": "closed", "filled": "1"},
+            ]
+            client_id = bot._client_order_id(symbol, "buy", "after-budget")
+            with self.assertRaisesRegex(RuntimeError, "outcome remains unknown"):
+                bot._submit_market_order(symbol, "buy", "1", "after-budget")
+            self.assertEqual(store.get_order(client_id)["state"], "UNKNOWN")
+            self.assertEqual(bot.exchange.fetch_order_by_client_id.call_count, 3)
+            self.assertEqual(len(store.list_events(10, event_type="order_dispatch_review_required")), 1)
+            with self.assertRaisesRegex(ValueError, "not_confirmed_zero_fill"):
+                bot._reconcile_terminal_no_fill_order_intents()
+            self.assertEqual(store.get_order(client_id)["state"], "UNKNOWN")
+            bot.exchange.place_market_buy.assert_called_once()
+
+    def test_cancel_reconciles_late_partial_fill_and_counts_duplicate_trade_once(self):
+        symbol = "BTC/USDT"
+        with TemporaryDirectory() as directory:
+            bot = object.__new__(TradingBot)
+            store = StateStore(Path(directory) / "orders.db")
+            bot.risk_manager = SimpleNamespace(store=store, open_positions={})
+            bot.exchange = Mock()
+            bot.exchange.place_market_sell.return_value = {"id": "exit", "status": "open", "filled": "0.3"}
+            ack = {"id": "exit", "status": "canceled", "filled": "0.5", "average": "100"}
+            bot.exchange.cancel_order_snapshot.return_value = ack
+            bot.exchange.fetch_order.return_value = dict(ack)
+            first = {"id": "81", "order": "exit", "amount": "0.3", "fee": {"currency": "USDT", "cost": "0.03"}}
+            second = {"id": "82", "order": "exit", "amount": "0.2", "fee": {"currency": "USDT", "cost": "0.02"}}
+            bot.exchange.fetch_order_trades.return_value = [first, second, dict(second)]
+
+            final, client_id = bot._submit_market_order(symbol, "sell", "1", "late-fill")
+
+            bot.exchange.cancel_order_snapshot.assert_called_once_with("exit", symbol, restriction="ONLY_PARTIALLY_FILLED")
+            self.assertEqual(store.get_order(client_id)["state"], "PARTIAL_CLOSED")
+            self.assertEqual(Decimal(store.get_order(client_id)["filled"]), Decimal("0.5"))
+            self.assertEqual(bot._resolve_fee_quote_cost(final, symbol, 100), 0.05)
+            bot.exchange.fetch_order_trades.return_value = [first, second, {**second, "amount": "0.3"}]
+            self.assertIsNone(bot._resolve_fee_quote_cost(final, symbol, 100))
+
+    def test_cancel_fill_regression_keeps_highest_evidence_and_blocks_requote(self):
+        symbol = "BTC/USDT"
+        with TemporaryDirectory() as directory:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(max_slippage_bps=30)
+            store = StateStore(Path(directory) / "orders.db")
+            bot.risk_manager = SimpleNamespace(store=store)
+            bot.exchange = Mock()
+            bot.exchange.get_order_book.return_value = {"bids": [[100, 1]]}
+            bot.exchange.place_post_only_limit_buy.return_value = {"id": "entry", "status": "open", "filled": "0.3"}
+            bot.exchange.cancel_order_snapshot.return_value = {"id": "entry", "status": "canceled", "filled": "0.5"}
+            bot.exchange.fetch_order.return_value = {"id": "entry", "status": "canceled", "filled": "0.3"}
+            with self.assertRaisesRegex(RuntimeError, "outcome remains unknown"):
+                bot._post_only_limit_chase_buy(symbol, "1", "regression")
+            client_id = bot._client_order_id(symbol, "buy", "regression")
+            saved = store.get_order(client_id)
+            self.assertEqual(saved["state"], "UNKNOWN")
+            self.assertEqual(Decimal(saved["filled"]), Decimal("0.5"))
+            self.assertEqual(json.loads(saved["response_json"])["result"], "cumulative_fill_decreased")
+            bot.exchange.fetch_order_by_client_id.assert_not_called()
+            bot.exchange.place_post_only_limit_buy.assert_called_once()
+
+            bot.risk_manager.store = StateStore(store.path)
+            bot.exchange.fetch_order_by_client_id.return_value = {"id": "entry", "status": "canceled", "filled": "0"}
+            with self.assertRaisesRegex(ValueError, "recorded_fill_requires_review"):
+                bot._reconcile_terminal_no_fill_order_intents()
+            self.assertEqual(store.list_order_dispatches(client_id)[0]["state"], "ACK")
+            self.assertEqual(Decimal(store.get_order(client_id)["filled"]), Decimal("0.5"))
+
+    def test_emergency_stop_verifies_native_stop_before_selling(self):
+        symbol = "BTC/USDT"
+        for mode in ("timeout_then_fill", "restriction_rejected_then_fill", "canceled_then_sell"):
+            with self.subTest(mode=mode), TemporaryDirectory() as directory:
+                bot = object.__new__(TradingBot)
+                bot.config = BotConfig(dashboard_token="test_token")
+                bot.config.strategy.trading_pairs = [symbol]
+                bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=directory)
+                bot._cycle_lock = threading.Lock()
+                bot.trade_log_path = Path(directory) / "trades.jsonl"
+                bot.exchange = Mock()
+                bot.exchange.is_fallback_simulated = False
+                bot.exchange.exchange.market.return_value = {"precision": {"amount": 3}}
+                bot.exchange.exchange.precisionMode = 2
+                bot.exchange.exchange.TICK_SIZE = 4
+                bot.exchange.amount_to_precision.side_effect = lambda _, amount: str(amount)
+                bot.risk_manager.store.write_state("baseline_asset_balances", {"BTC": "0"})
+                position = bot.risk_manager.open_position(symbol, 100, 1, order_id="entry")
+                position.stop_order_id, position.stop_client_order_id = "stop-id", "stop-client"
+                self.assertTrue(bot.risk_manager._save_positions())
+                canceled = mode == "canceled_then_sell"
+                bot.exchange.fetch_account_snapshot.return_value = ({"total": {"BTC": "1" if canceled else "0", "USDT": "90"}}, [])
+                initial = {"id": "stop-id", "symbol": symbol, "side": "sell", "status": "open", "filled": "0"}
+                filled = {**initial, "status": "closed", "amount": "1", "filled": "1", "average": "90",
+                          "fee": {"currency": "USDT", "cost": "0.09"}}
+                final = {**initial, "status": "canceled"} if canceled else filled
+                bot.exchange.fetch_order.side_effect = [initial, final]
+                if mode == "timeout_then_fill":
+                    bot.exchange.cancel_order_snapshot.side_effect = TimeoutError("cancel timed out")
+                else:
+                    bot.exchange.cancel_order_snapshot.return_value = final if canceled else None
+                bot.exchange.place_market_sell.return_value = {**filled, "id": "market-exit"}
+
+                success, detail = bot.emergency_stop()
+
+                self.assertTrue(success, detail)
+                bot.exchange.cancel_order_snapshot.assert_called_once_with("stop-id", symbol, restriction="ONLY_NEW")
+                self.assertNotIn(symbol, bot.risk_manager.open_positions)
+                self.assertEqual(len(bot.risk_manager.trade_history), 1)
+                if canceled:
+                    bot.exchange.place_market_sell.assert_called_once()
+                    self.assertEqual(bot.risk_manager.trade_history[0].reason, "Emergency stop")
+                else:
+                    bot.exchange.place_market_sell.assert_not_called()
+                    self.assertEqual(bot.risk_manager.trade_history[0].reason, "Exchange-native stop-loss filled")
+
     def test_market_timeout_after_acceptance_never_posts_again(self):
         with TemporaryDirectory() as directory:
             bot = object.__new__(TradingBot)
@@ -4111,8 +4257,8 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.exchange.fetch_order_by_client_id.return_value = None
             with self.assertRaisesRegex(ValueError, "dispatch_not_visible_yet"):
                 bot._reconcile_terminal_no_fill_order_intents()
-            self.assertEqual(store.get_order("sent")["state"], "SUBMITTED")
-            with self.assertRaisesRegex(ValueError, "already claimed"):
+            self.assertEqual(store.get_order("sent")["state"], "UNKNOWN")
+            with self.assertRaisesRegex(ValueError, "Only an active intent"):
                 bot.risk_manager.store.claim_order_dispatch("sent", "sent")
             bot.exchange.fetch_order_by_client_id.return_value = {"id": "known", "status": "canceled", "filled": "0"}
             bot._reconcile_terminal_no_fill_order_intents()
@@ -6525,7 +6671,10 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             pos.stop_order_id = "initial_stop_id"
             bot.risk_manager._save_positions()
 
-            bot.exchange.cancel_order.return_value = True
+            bot.exchange.fetch_order.side_effect = [
+                {"id": "initial_stop_id", "status": "open", "filled": 0},
+                {"id": "initial_stop_id", "status": "canceled", "filled": 0},
+            ]
             bot._submit_market_order = Mock(side_effect=RuntimeError("Network failure on sell"))
 
             signal = TradeSignal(Signal.SELL, "BTC/USDT", 0.9, "Take profit signal", indicators={})
@@ -6653,7 +6802,10 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
             bot.exchange = Mock()
             bot.exchange.get_current_price.return_value = 49000.0
-            bot.exchange.cancel_order.return_value = True
+            bot.exchange.fetch_order.side_effect = [
+                {"id": "initial-stop", "status": "open", "filled": 0},
+                {"id": "initial-stop", "status": "canceled", "filled": 0},
+            ]
             bot.exchange.place_native_stop_loss.return_value = {"id": "replacement-stop", "status": "open"}
             position = bot.risk_manager.open_position("BTC/USDT", 50000.0, 0.01, order_id="buy_1")
             position.stop_order_id = "initial-stop"
@@ -6674,7 +6826,10 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
             bot.exchange = Mock()
             bot.exchange.get_current_price.return_value = 49000.0
-            bot.exchange.cancel_order.return_value = True
+            bot.exchange.fetch_order.side_effect = [
+                {"id": "initial-stop", "status": "open", "filled": 0},
+                {"id": "initial-stop", "status": "canceled", "filled": 0},
+            ]
             position = bot.risk_manager.open_position("BTC/USDT", 50000.0, 0.01, order_id="buy_1")
             position.stop_order_id = "initial-stop"
             position.stop_client_order_id = "initial-stop-client"
@@ -6693,7 +6848,10 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.config = BotConfig(dashboard_token="test_token")
             bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
             bot.exchange = Mock()
-            bot.exchange.cancel_order.return_value = True
+            bot.exchange.fetch_order.side_effect = [
+                {"id": "old_stop_id", "status": "open", "filled": 0},
+                {"id": "old_stop_id", "status": "canceled", "filled": 0},
+            ]
             bot.exchange.place_native_stop_loss.return_value = {"id": "new_tighter_stop_id", "status": "open"}
 
             pos = bot.risk_manager.open_position("BTC/USDT", 50000.0, 0.01, order_id="buy_1")
@@ -6703,7 +6861,7 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
 
             synced = bot._sync_exchange_stop("BTC/USDT")
             self.assertTrue(synced)
-            bot.exchange.cancel_order.assert_called_with("old_stop_id", "BTC/USDT")
+            bot.exchange.cancel_order_snapshot.assert_called_with("old_stop_id", "BTC/USDT", restriction="ONLY_NEW")
             bot.exchange.place_native_stop_loss.assert_called_with("BTC/USDT", 0.01, 50000.0, pos.stop_client_order_id)
             self.assertEqual(pos.stop_order_id, "new_tighter_stop_id")
 
@@ -6713,7 +6871,10 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot.config = BotConfig(dashboard_token="test_token")
             bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
             bot.exchange = Mock()
-            bot.exchange.cancel_order.return_value = True
+            bot.exchange.fetch_order.side_effect = [
+                {"id": "old-stop", "status": "open", "filled": 0},
+                {"id": "old-stop", "status": "canceled", "filled": 0},
+            ]
             bot.exchange.place_native_stop_loss.side_effect = RuntimeError("request timed out after exchange accepted order")
             bot.exchange.fetch_order_by_client_id.return_value = {"id": "recovered-stop", "status": "open"}
             pos = bot.risk_manager.open_position("BTC/USDT", 100.0, 1.0, order_id="buy_1")
@@ -6731,14 +6892,14 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             bot._cycle_lock = threading.Lock()
             bot.exchange = Mock()
 
-            bot_order = {"id": "111", "symbol": "BTC/USDT", "clientOrderId": "cb_bot_stop_123"}
+            bot_order = {"id": "111", "symbol": "BTC/USDT", "clientOrderId": "cb_bot_stop_123", "status": "open", "filled": "0"}
             manual_order = {"id": "222", "symbol": "BTC/USDT", "clientOrderId": "web_manual_limit_order"}
             bot.exchange.fetch_account_snapshot.return_value = ({"total": {}}, [bot_order, manual_order])
-            bot.exchange.cancel_order.return_value = True
+            bot.exchange.fetch_order.return_value = {**bot_order, "status": "canceled"}
 
             success, msg = bot.emergency_stop()
             self.assertTrue(success)
-            bot.exchange.cancel_order.assert_called_once_with("111", "BTC/USDT")
+            bot.exchange.cancel_order_snapshot.assert_called_once_with("111", "BTC/USDT", restriction="ONLY_NEW")
             self.assertIn("1 external/manual order(s) were left untouched", msg)
 
     def test_telegram_notification_dispatch(self):

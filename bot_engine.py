@@ -78,6 +78,15 @@ def manual_order_error_message(exc: Exception, *, stage: str) -> str:
     return f"{stage} failed ({name}). Check Logs for the exact order event; do not retry if its status is unknown."
 
 
+class CancellationUnconfirmed(RuntimeError):
+    """Preserve the highest verified fill while an order's terminal state is unclear."""
+
+    def __init__(self, filled: Decimal, reason: str = "cancel_unconfirmed"):
+        super().__init__("Cancellation outcome remains unknown")
+        self.filled = filled
+        self.reason = reason
+
+
 class TradingBot:
     """
     Main trading bot engine.
@@ -773,6 +782,64 @@ class TradingBot:
         if returned_client_id and str(returned_client_id) != client_id:
             raise RuntimeError("Exchange returned a different client order identity")
 
+    def _lookup_dispatched_order(self, client_id: str, symbol: str) -> dict | None:
+        """Retry a temporarily invisible order by its original ID without submitting."""
+        for delay in (0, 2, 2):
+            if delay:
+                time.sleep(delay)
+            order = self.exchange.fetch_order_by_client_id(client_id, symbol)
+            if order is not None:
+                self._require_order_identity(order, client_id)
+                return order
+        return None
+
+    @staticmethod
+    def _observed_order_fill(order, order_id: str, symbol: str) -> Decimal:
+        if (not order_id or not isinstance(order, dict) or str(order.get("id") or "") != str(order_id)
+                or order.get("symbol") not in (None, symbol)):
+            raise ValueError("Cancellation evidence belongs to a different order")
+        filled = Decimal(str(order.get("filled")))
+        if not filled.is_finite() or filled < 0:
+            raise ValueError("Exchange returned an invalid fill quantity")
+        return filled
+
+    def _cancel_and_confirm_order(self, symbol: str, order: dict, *, prior_fill: Decimal = Decimal("0")) -> dict:
+        """Require terminal evidence with no decrease in observed cumulative fills."""
+        order_id = str(order.get("id") or "")
+        terminal = {"closed", "canceled", "cancelled", "rejected", "expired"}
+        observed = prior_fill
+        try:
+            filled = self._observed_order_fill(order, order_id, symbol)
+            if filled < observed:
+                raise CancellationUnconfirmed(observed, "cumulative_fill_decreased")
+            observed = filled
+            if str(order.get("status", "")).lower() in terminal:
+                return order
+            restriction = "ONLY_PARTIALLY_FILLED" if filled else "ONLY_NEW"
+            try:
+                acknowledgement = self.exchange.cancel_order_snapshot(order_id, symbol, restriction=restriction)
+            except Exception:
+                # A timeout or rejection can race a final fill. Look up the
+                # original exchange order before considering a replacement.
+                acknowledgement = None
+            if isinstance(acknowledgement, dict):
+                acknowledged_fill = self._observed_order_fill(acknowledgement, order_id, symbol)
+                if acknowledged_fill < observed:
+                    raise CancellationUnconfirmed(observed, "cumulative_fill_decreased")
+                observed = acknowledged_fill
+            final = self.exchange.fetch_order(order_id, symbol)
+            filled = self._observed_order_fill(final, order_id, symbol)
+            if filled < observed:
+                raise CancellationUnconfirmed(observed, "cumulative_fill_decreased")
+            observed = filled
+            if str(final.get("status", "")).lower() not in terminal:
+                raise ValueError("Final order lookup still shows an active or unknown order")
+            return final
+        except CancellationUnconfirmed:
+            raise
+        except Exception as exc:
+            raise CancellationUnconfirmed(observed) from exc
+
     def _submit_market_order(self, symbol: str, side: str, amount, decision_key: str):
         """Journal before POST and persist every known/ambiguous exchange outcome."""
         amount_decimal = Decimal(str(amount))
@@ -803,8 +870,10 @@ class TradingBot:
         except Exception as submit_error:
             self.risk_manager.store.update_order(client_id, "UNKNOWN")
             try:
-                order = self.exchange.fetch_order_by_client_id(client_id, symbol)
-                self._require_order_identity(order, client_id)
+                order = self._lookup_dispatched_order(client_id, symbol)
+                if order is None:
+                    self.risk_manager.store.append_event("order_dispatch_review_required", {"symbol": symbol, "side": side})
+                    raise RuntimeError("Exchange order is not visible yet")
             except Exception:
                 raise RuntimeError("Order submission outcome remains unknown; operator reconciliation required") from submit_error
         self.risk_manager.store.resolve_order_dispatch(client_id, client_id, zero_fill=False,
@@ -818,30 +887,19 @@ class TradingBot:
             "rejected": "REJECTED", "expired": "EXPIRED",
         }.get(raw_status, "UNKNOWN")
         if state in {"OPEN", "PARTIALLY_FILLED"}:
-            # Market orders should finish quickly. Cancel any remaining
-            # quantity and re-read the exchange state before a caller treats
-            # the order as terminal or places another sell/stop order.
-            order_id = str(order.get("id") or "")
-            if not order_id:
-                state = "UNKNOWN"
-            else:
-                self.exchange.cancel_order(order_id, symbol)
-                try:
-                    confirmed = self.exchange.fetch_order(order_id, symbol)
-                    self._require_order_identity(confirmed, client_id, exchange_id=order_id)
-                    order = confirmed
-                    raw_status = str(order.get("status", "")).lower()
-                    filled = order.get("filled") or 0
-                    filled_decimal = Decimal(str(filled))
-                    state = {
-                        "closed": "FILLED", "open": "OPEN", "new": "OPEN",
-                        "partially_filled": "PARTIALLY_FILLED", "canceled": "CANCELED",
-                        "rejected": "REJECTED", "expired": "EXPIRED",
-                    }.get(raw_status, "UNKNOWN")
-                except Exception:
-                    state = "UNKNOWN"
-            if state in {"OPEN", "PARTIALLY_FILLED"} and filled_decimal > 0:
-                state = "PARTIALLY_FILLED"
+            try:
+                order = self._cancel_and_confirm_order(symbol, order)
+            except CancellationUnconfirmed as exc:
+                self.risk_manager.store.update_order(client_id, "UNKNOWN", exchange_order_id=str(order["id"]),
+                                                     filled=exc.filled, response={"result": exc.reason})
+                raise
+            raw_status = str(order.get("status", "")).lower()
+            filled = order["filled"]
+            filled_decimal = Decimal(str(filled))
+            state = {
+                "closed": "FILLED", "canceled": "CANCELED", "cancelled": "CANCELED",
+                "rejected": "REJECTED", "expired": "EXPIRED",
+            }[raw_status]
         if state in {"FILLED", "CANCELED", "EXPIRED"} and Decimal(str(filled)) > 0 and Decimal(str(filled)) < amount_decimal * Decimal("0.99999999"):
             state = "PARTIAL_CLOSED"
         if (order.get("filled") is None or not filled_decimal.is_finite()
@@ -949,44 +1007,20 @@ class TradingBot:
                 raw_status = str(order.get("status", "")).lower()
                 if raw_status in {"closed", "canceled", "cancelled", "rejected", "expired"}:
                     break
-                # Still open / partially filled: cancel and confirm the exchange
-                # state before sending a replacement. A successful cancel request
-                # alone does not prove that the order stopped working.
-                order_id = str(order.get("id") or "")
-                if not order_id:
-                    raise RuntimeError("open post-only order has no exchange order id")
+                order_id = str(order["id"])
                 try:
-                    self.exchange.cancel_order(order_id, symbol)
-                except Exception:
-                    # The cancel response can be lost after the exchange acted.
-                    # Always read the order state before deciding whether to retry.
-                    logger.warning("Cancel response was uncertain for post-only order %s; verifying exchange state", order_id)
-                try:
-                    confirmed = self.exchange.fetch_order(order_id, symbol)
-                except Exception as exc:
-                    raise RuntimeError("post-only cancellation outcome could not be verified") from exc
-                self._require_order_identity(confirmed, attempt_client_id, exchange_id=order_id)
-                confirmed_status = str(confirmed.get("status", "")).lower()
-                confirmed_filled = Decimal(str(confirmed.get("filled") or 0))
-                if (not confirmed_filled.is_finite() or confirmed_filled < 0
-                        or confirmed_filled > amount_decimal):
-                    raise RuntimeError("exchange returned an invalid fill amount after cancellation")
-                if (confirmed.get("filled") is None
-                        or confirmed_status not in {"closed", "canceled", "cancelled", "rejected", "expired"}):
-                    # Do not place another quote while this one might still fill.
+                    order = self._cancel_and_confirm_order(symbol, order)
+                except CancellationUnconfirmed as exc:
                     self.risk_manager.store.update_order(
-                        client_id, "UNKNOWN", exchange_order_id=order_id,
-                        filled=confirmed_filled,
-                        average=confirmed.get("average") or confirmed.get("price"),
-                        response={"attempt_client_order_id": attempt_client_id,
-                                  "exchange_status": confirmed_status or "unknown",
-                                  "cancel_unconfirmed": True},
+                        client_id, "UNKNOWN", exchange_order_id=order_id, filled=exc.filled,
+                        response={"attempt_client_order_id": attempt_client_id, "result": exc.reason},
                     )
-                    raise RuntimeError("post-only order remains open or its exchange state is unknown")
-                order = confirmed
-                raw_status = confirmed_status
-                if (confirmed_filled == 0 and confirmed.get("filled") is not None
-                        and confirmed_status in {"canceled", "cancelled", "rejected", "expired"}):
+                    raise
+                raw_status = str(order.get("status", "")).lower()
+                confirmed_filled = Decimal(str(order["filled"]))
+                if confirmed_filled > amount_decimal:
+                    raise RuntimeError("Exchange fill exceeds the requested maker quantity")
+                if self._terminal_zero_fill(order):
                     self.risk_manager.store.resolve_order_dispatch(client_id, attempt_client_id, zero_fill=True,
                                                                    exchange_order_id=order_id)
                 if confirmed_filled > 0:
@@ -1035,13 +1069,17 @@ class TradingBot:
                 # Leave partial inventory unapplied so reconciliation blocks any
                 # further entry until the position ledger records the actual fill.
             return order, client_id
+        except CancellationUnconfirmed:
+            raise
         except Exception as exc:
             existing = self.risk_manager.store.get_order(client_id)
             if existing and existing.get("state") not in {"UNKNOWN", "FILLED", "PARTIAL_CLOSED", "CANCELED", "REJECTED", "EXPIRED"}:
                 self.risk_manager.store.update_order(client_id, "UNKNOWN")
             try:
-                order = self.exchange.fetch_order_by_client_id(last_attempt_client_id, symbol)
-                self._require_order_identity(order, last_attempt_client_id)
+                order = self._lookup_dispatched_order(last_attempt_client_id, symbol)
+                if order is None:
+                    self.risk_manager.store.append_event("order_dispatch_review_required", {"symbol": symbol, "side": "buy"})
+                    raise RuntimeError("Exchange order is not visible yet")
                 status = str(order.get("status", "")).lower()
                 filled = Decimal(str(order.get("filled")))
                 if (status not in {"closed", "canceled", "cancelled", "rejected", "expired"}
@@ -1139,15 +1177,8 @@ class TradingBot:
         old_stop_id = position.stop_order_id
         client_id = ""
         try:
-            if not self.exchange.cancel_order(old_stop_id, symbol):
-                self.risk_manager.halt(f"Exchange stop replacement state is uncertain for {symbol}; reconcile before continuing")
-                logger.critical("Could not confirm cancellation of old stop %s for %s", old_stop_id, symbol)
+            if not self._cancel_exchange_stop(symbol):
                 return False
-            cleared_persistently = self.risk_manager.clear_exchange_stop(symbol)
-            if not cleared_persistently:
-                # Keep going to restore exchange protection even if the durable
-                # state write failed; attach_exchange_stop will retry persistence.
-                self.risk_manager.halt(f"Canceled exchange stop reference could not be persisted for {symbol}")
             client_id = self._client_order_id(symbol, "stop_trail", f"{int(time.time()*1000)}")
             new_stop = self.exchange.place_native_stop_loss(
                 symbol, position.amount, position.stop_loss_price, client_id
@@ -1756,6 +1787,10 @@ class TradingBot:
                 # A terminal but unapplied fill may represent real inventory or
                 # proceeds; it must be repaired by the position/trade ledger.
                 raise unresolved("terminal_order_not_applied")
+            # Do not overwrite known fill evidence with a stale zero-fill
+            # snapshot during a later reconciliation cycle.
+            if Decimal(str(intent.get("filled") or 0)) != 0:
+                raise unresolved("recorded_fill_requires_review")
             symbol = str(intent.get("symbol") or "")
             client_id = str(intent.get("client_order_id") or "")
             if not symbol or not client_id:
@@ -1801,6 +1836,8 @@ class TradingBot:
                     if exchange_id:
                         order = self.exchange.fetch_order(exchange_id, symbol)
                     if not order:
+                        if intent["state"] != "UNKNOWN":
+                            self.risk_manager.store.update_order(client_id, "UNKNOWN")
                         raise unresolved("dispatch_not_visible_yet")
                 if not order:
                     continue
@@ -2031,6 +2068,7 @@ class TradingBot:
         self, *, allow_manual_review_rebaseline: bool = False,
         allow_demo_reset_rebaseline: bool = False,
         demo_balance_review_asset: str | None = None,
+        confirmed_stop: tuple[str, dict] | None = None,
     ) -> bool:
         """Block all order activity until authenticated account state matches local state."""
         try:
@@ -2271,7 +2309,10 @@ class TradingBot:
                     raise ValueError(f"tracked position {symbol} has no persisted exchange stop")
                 if symbol in seen_stops:
                     continue
-                stop = self.exchange.fetch_order(position.stop_order_id, symbol)
+                stop = (confirmed_stop[1] if confirmed_stop and confirmed_stop[0] == symbol
+                        else self.exchange.fetch_order(position.stop_order_id, symbol))
+                if confirmed_stop and confirmed_stop[0] == symbol:
+                    self._observed_order_fill(stop, str(position.stop_order_id), symbol)
                 if str(stop.get("status", "")).lower() == "closed":
                     filled = Decimal(str(stop.get("filled") or 0))
                     ordered = Decimal(str(stop.get("amount") or 0))
@@ -2596,17 +2637,59 @@ class TradingBot:
         return bool(callable(is_sim) and is_sim() is True)
 
     def _cancel_exchange_stop(self, symbol: str) -> bool:
+        """Allow a new sell only after the original stop is terminal with zero fills."""
         position = self.risk_manager.open_positions.get(symbol)
-        if not position or not position.stop_order_id:
+        if not position:
             return True
-        stop_id = position.stop_order_id
-        if not self.exchange.cancel_order(stop_id, symbol):
-            self.risk_manager.halt(f"Could not cancel exchange stop for {symbol}; operator reconciliation required")
+        stop_id = str(getattr(position, "stop_order_id", "") or "")
+        if not stop_id:
+            if getattr(position, "stop_client_order_id", ""):
+                self.risk_manager.halt(f"Exchange stop identity is uncertain for {symbol}")
+                return False
+            return True
+
+        observed = Decimal("0")
+        store = self.risk_manager.store
+        try:
+            for event in store.list_events(2000, event_type="protective_stop_cancel_unconfirmed"):
+                evidence = event["details"]
+                if evidence.get("symbol") == symbol and evidence.get("order_id") == stop_id:
+                    observed = max(observed, Decimal(str(evidence["observed_fill"])))
+            order = self.exchange.fetch_order(stop_id, symbol)
+            if self._observed_order_fill(order, stop_id, symbol) < observed:
+                raise CancellationUnconfirmed(observed, "cumulative_fill_decreased")
+            if order.get("side") not in (None, "sell"):
+                raise ValueError("Protective order is not a sell")
+            final = self._cancel_and_confirm_order(symbol, order, prior_fill=observed)
+            if final.get("side") not in (None, "sell"):
+                raise ValueError("Final protective order is not a sell")
+            observed = self._observed_order_fill(final, stop_id, symbol)
+        except Exception as exc:
+            if isinstance(exc, CancellationUnconfirmed):
+                observed = exc.filled
+            self.risk_manager.halt(f"Could not confirm exchange stop cancellation for {symbol}; operator reconciliation required")
+            store.append_event("protective_stop_cancel_unconfirmed", {
+                "symbol": symbol, "order_id": stop_id, "observed_fill": str(observed),
+                "reason": exc.reason if isinstance(exc, CancellationUnconfirmed) else "cancel_unconfirmed",
+            })
+            return False
+
+        if observed > 0:
+            store.append_event("protective_stop_cancel_unconfirmed", {
+                "symbol": symbol, "order_id": stop_id, "observed_fill": str(observed),
+                "reason": "stop_fill_requires_reconciliation",
+            })
+            # Reuse the account-backed stop-fill reconciliation. A terminal
+            # partial stop retains its reference and blocks further sells.
+            self._reconcile_exchange_state(confirmed_stop=(symbol, final))
+            return False
+        if not self._terminal_zero_fill(final):
+            self.risk_manager.halt(f"Exchange stop returned an inconsistent terminal state for {symbol}")
             return False
         if not self.risk_manager.clear_exchange_stop(symbol):
-            self.risk_manager.halt(f"Cancelled exchange stop reference could not be persisted for {symbol}")
+            self.risk_manager.halt(f"Canceled exchange stop reference could not be persisted for {symbol}")
             return False
-        self.risk_manager.store.append_event("protective_stop_cancelled", {
+        store.append_event("protective_stop_cancelled", {
             "symbol": symbol, "order_id": stop_id,
         })
         return True
@@ -2657,6 +2740,26 @@ class TradingBot:
             return risk, risk <= cap_d
         except (InvalidOperation, TypeError, ValueError):
             return None, False
+
+    @staticmethod
+    def _unique_private_fills(fills: list, order_id: str, symbol: str):
+        """Do not apply the same trade ID twice or accept conflicting duplicates."""
+        seen = {}
+        for fill in fills:
+            if not isinstance(fill, dict):
+                raise ValueError("Invalid private fill")
+            if (fill.get("symbol") not in (None, symbol)
+                    or (fill.get("order") is not None and str(fill["order"]) != str(order_id))):
+                raise ValueError("Private fill belongs to a different order")
+            trade_id = fill.get("id", fill.get("tradeId"))
+            if trade_id is not None and str(trade_id) != "":
+                key = str(trade_id)
+                if key in seen:
+                    if fill != seen[key]:
+                        raise ValueError("Conflicting observations share a trade ID")
+                    continue
+                seen[key] = fill
+            yield fill
 
     @staticmethod
     def _order_fee_entries(order: dict) -> list[dict] | None:
@@ -2748,10 +2851,7 @@ class TradingBot:
             base_fee = Decimal("0")
             complete = True
             try:
-                for fill in fills:
-                    if not isinstance(fill, dict):
-                        complete = False
-                        break
+                for fill in self._unique_private_fills(fills, order_id, symbol):
                     amount = Decimal(str(fill.get("amount")))
                     fees = self._order_fee_entries(fill)
                     if not amount.is_finite() or amount <= 0 or not fees:
@@ -2900,9 +3000,7 @@ class TradingBot:
         total_filled = Decimal("0")
         aggregated: dict[str, Decimal] = {}
         try:
-            for fill in fills:
-                if not isinstance(fill, dict):
-                    return None
+            for fill in self._unique_private_fills(fills, order_id, symbol):
                 amount = Decimal(str(fill.get("amount")))
                 if not amount.is_finite() or amount <= 0:
                     return None
@@ -4018,10 +4116,16 @@ class TradingBot:
                 _, open_orders = self.exchange.fetch_account_snapshot()
                 bot_cancelled_count = 0
                 non_bot_untouched_count = 0
+                protected_orders = {
+                    (symbol, str(position.stop_order_id))
+                    for symbol, position in self.risk_manager.open_positions.items() if position.stop_order_id
+                }
                 for order in open_orders:
                     cid = str(order.get("clientOrderId") or "")
                     oid = str(order.get("id") or "")
                     sym = order.get("symbol")
+                    if (sym, oid) in protected_orders:
+                        continue
                     is_bot_order = (
                         cid.startswith("cb") or
                         cid.startswith("testnet-smoke") or
@@ -4031,8 +4135,9 @@ class TradingBot:
                         self.risk_manager.store.is_known_client_order(cid)
                     )
                     if is_bot_order:
-                        if not self.exchange.cancel_order(oid, sym):
-                            raise RuntimeError(f"Bot-owned order {oid} ({cid}) could not be cancelled")
+                        final = self._cancel_and_confirm_order(sym, order)
+                        if not self._terminal_zero_fill(final):
+                            raise RuntimeError("Bot-owned order has a fill that requires reconciliation")
                         bot_cancelled_count += 1
                     else:
                         non_bot_untouched_count += 1
@@ -4042,7 +4147,16 @@ class TradingBot:
                 detail = str(exc) if isinstance(exc, AccountAccessError) else f"Exchange-order cancellation failed ({type(exc).__name__})"
                 return False, f"Entries paused. {detail} Inspect the Testnet account before attempting recovery."
 
+            if self.risk_manager.store.unresolved_orders():
+                self.risk_manager.halt("Emergency stop found unresolved orders; operator action required")
+                return False, "Entries paused. Reconcile unresolved orders before another sell."
             for symbol, position in list(self.risk_manager.open_positions.items()):
+                had_stop = bool(position.stop_order_id)
+                if not self._cancel_exchange_stop(symbol):
+                    if symbol not in self.risk_manager.open_positions:
+                        continue
+                    return False, f"Entries paused. The protective stop for {symbol} requires reconciliation."
+                bot_cancelled_count += int(had_stop)
                 safe_to_reprotect = False
                 key = f"emergency-stop:{position.order_id}:{datetime.now(timezone.utc).date().isoformat()}"
                 try:
@@ -4383,13 +4497,7 @@ class TradingBot:
                     raise ValueError("private fills unavailable")
                 total = Decimal("0")
                 fees: dict[str, Decimal] = {}
-                for fill in fills:
-                    if not isinstance(fill, dict):
-                        raise ValueError("invalid fill")
-                    if fill.get("order") is not None and str(fill.get("order")) != order_id:
-                        raise ValueError("fill belongs to another order")
-                    if fill.get("symbol") is not None and str(fill.get("symbol")) != symbol:
-                        raise ValueError("fill belongs to another market")
+                for fill in self._unique_private_fills(fills, order_id, symbol):
                     amount = Decimal(str(fill.get("amount")))
                     if not amount.is_finite() or amount <= 0:
                         raise ValueError("invalid fill quantity")

@@ -11,6 +11,7 @@ import math
 import re
 import time
 import threading
+from decimal import Decimal
 from datetime import datetime, timezone
 from config import ExchangeConfig
 from execution import ReadBackoff
@@ -1073,24 +1074,37 @@ class ExchangeConnector:
                 raise RuntimeError("Exchange open-order state is unavailable") from e
 
     def cancel_order(self, order_id: str, symbol: str) -> bool:
-        """Cancel an open order."""
+        """Report whether cancellation was acknowledged."""
+        return self.cancel_order_snapshot(order_id, symbol) is not None
+
+    def cancel_order_snapshot(self, order_id: str, symbol: str, *, restriction: str | None = None) -> dict | None:
+        """Return the exchange's cancellation observation for fill reconciliation."""
         if self._is_simulated():
-            oid = str(order_id)
-            if hasattr(self, "_sim_stops"):
-                for s, o in list(self._sim_stops.items()):
-                    if str(o.get("id")) == oid or str(o.get("clientOrderId")) == oid:
-                        del self._sim_stops[s]
-            if hasattr(self, "_sim_orders") and oid in self._sim_orders:
-                self._sim_orders[oid]["status"] = "canceled"
-            return True
+            order = getattr(self, "_sim_orders", {}).get(str(order_id))
+            if not order or order["status"] != "open":
+                return None
+            filled = Decimal(str(order["filled"]))
+            if ((restriction == "ONLY_NEW" and filled != 0)
+                    or (restriction == "ONLY_PARTIALLY_FILLED" and filled == 0)):
+                return None
+            for market, stop in list(getattr(self, "_sim_stops", {}).items()):
+                if stop is order:
+                    del self._sim_stops[market]
+            order["status"] = "canceled"
+            return dict(order)
         with self._exchange_lock:
             try:
-                self.exchange.cancel_order(order_id, symbol)
-                logger.info(f"Cancelled order {order_id} for {symbol}")
-                return True
-            except ccxt.BaseError as e:
-                logger.error("Failed to cancel order %s (%s)", order_id, type(e).__name__)
-                return False
+                if restriction:
+                    response = self.exchange.cancel_order(order_id, symbol, {"cancelRestrictions": restriction})
+                else:
+                    response = self.exchange.cancel_order(order_id, symbol)
+                if not isinstance(response, dict):
+                    raise RuntimeError("Malformed exchange cancellation response")
+                logger.info("Cancellation acknowledged for %s on %s", order_id, symbol)
+                return response
+            except ccxt.BaseError as exc:
+                logger.warning("Cancellation not confirmed for %s on %s (%s)", order_id, symbol, type(exc).__name__)
+                return None
 
     def get_min_order_amount(self, symbol: str) -> float:
         """Get the minimum order amount for a trading pair."""
