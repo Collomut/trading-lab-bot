@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Futures Paper · Trading Lab</title>
+  <link rel="stylesheet" href="/assets/app.css?v=m13">
+  <script src="/assets/app.js?v=m13" defer></script>
+</head>
+<body>
+<nav><div class="nav-inner">
+  <a class="brand" href="/">TRADING LAB</a>
+  <div class="nav-links">
+    <a class="nav-link" href="/">Overview</a><a class="nav-link" href="/trade-desk">Trade desk</a>
+    <a class="nav-link" href="/positions">Positions</a><a class="nav-link" href="/history">Trades</a>
+    <a class="nav-link" href="/analytics">Analytics</a><a class="nav-link" href="/strategy">Strategy</a>
+    <a class="nav-link" href="/experiments">Experiments</a><a class="nav-link" href="/logs">Logs</a>
+    <a class="nav-link" href="/terms">Glossary</a>
+  </div>
+  <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode"><span aria-hidden="true">◐</span><span data-theme-label>Dark mode</span></button>
+</div></nav>
+<main class="container">
+  <header class="page-head"><div><h1>Futures Paper</h1>
+    <p class="intro">The futures strategy follows BTC, ETH and SOL with its own practice money.</p></div></header>
+  <div class="grid two">
+    <section class="card">
+      <h2>Trial spot account</h2>
+      <p class="metric-label">Tracked balance</p><strong class="metric" id="spot-balance">—</strong>
+      <p>Profit after fees on recorded closes <strong id="spot-closed">—</strong></p>
+      <p>Verified closed trades <strong id="spot-count">—</strong></p>
+      <p class="help" id="spot-status" role="status">Reading Trial’s account…</p>
+    </section>
+    <section class="card">
+      <h2>Futures paper account</h2>
+      <p class="metric-label">Estimated balance after costs</p><strong class="metric" id="fut-balance">—</strong>
+      <p>Profit after costs on closed trades <strong id="fut-closed">—</strong></p>
+      <p>Closed trades <strong id="fut-count">—</strong></p>
+      <p class="help">Started with 10,000 USDT. The balance includes open positions, estimated exit costs and futures funding payments.</p>
+    </section>
+  </div>
+  <section class="card analytics-section">
+    <h2>How did they do over the same hours?</h2>
+    <p class="help">Each strategy starts this comparison with 10,000 paper USDT. The Trial row replays its spot rules over the futures period. Both use a 0.25% trading cost per purchase or sale.</p>
+    <p id="period" role="status">Reading the latest completed hour…</p>
+    <div class="analytics-table-wrap"><table><thead><tr><th scope="col">Strategy</th><th scope="col">Balance</th><th scope="col">Gain or loss after costs</th><th scope="col">Closed trades</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Trial spot replay</th><td id="replay-balance">—</td><td id="replay-net">—</td><td id="replay-count">—</td></tr>
+        <tr><th scope="row">Futures paper</th><td id="matched-balance">—</td><td id="matched-net">—</td><td id="matched-count">—</td></tr>
+      </tbody></table></div>
+  </section>
+</main>
+<script>
+const put = (id, text) => { document.getElementById(id).textContent = text; };
+const amount = n => Number.isFinite(n) ? n.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' USDT' : '—';
+const kigali = new Intl.DateTimeFormat('en-GB', {timeZone: 'Africa/Kigali', dateStyle: 'medium', timeStyle: 'short'});
+async function read(path) {
+  const response = await fetch(path, {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+  if (!response.ok) throw new Error('Unavailable');
+  return response.json();
+}
+async function refreshSpot() {
+  try {
+    const s = await read('/api/status');
+    if (s.paper_trading !== true) throw new Error('Paper account unavailable');
+    put('spot-balance', amount(s.account_available ? s.net_worth : null));
+    put('spot-closed', amount(s.realized_pnl));
+    put('spot-count', s.total_trades ?? '—');
+    const notes = [s.fallback_simulated ? 'Local simulation.' : 'Trial paper account history.'];
+    if (!s.account_available) notes.push('Current balance unavailable.');
+    if (s.incomplete_trade_accounting || s.closed_trade_accounting_review_available) notes.push('Some closes are awaiting fee verification.');
+    put('spot-status', notes.join(' '));
+  } catch {
+    for (const id of ['spot-balance', 'spot-closed', 'spot-count']) put(id, '—');
+    put('spot-status', 'Trial paper account figures are unavailable.');
+  }
+}
+async function refreshFutures() {
+  try {
+    const s = await read('/api/futures-paper');
+    put('fut-balance', amount(s.futures.balance));
+    put('fut-closed', amount(s.futures.closed_net));
+    put('fut-count', s.futures.closes);
+    for (const [prefix, book] of [['replay', s.spot_replay], ['matched', s.futures]]) {
+      put(prefix + '-balance', amount(book.balance));
+      put(prefix + '-net', amount(book.net));
+      put(prefix + '-count', book.closes);
+    }
+    put('period', (s.delayed ? 'Update delayed. Last confirmed period ' : 'Comparison period ') +
+      kigali.format(new Date(s.start)) + ' to ' + kigali.format(new Date(s.end)) + ' (Kigali).');
+  } catch {
+    for (const prefix of ['fut', 'replay', 'matched']) {
+      for (const key of ['balance', 'count', prefix === 'fut' ? 'closed' : 'net']) put(prefix + '-' + key, '—');
+    }
+    put('period', 'The futures comparison is unavailable. This page checks again every minute.');
+  }
+}
+function refresh() { refreshSpot(); refreshFutures(); }
+refresh();
+setInterval(refresh, 60000);
+</script>
+</body></html>

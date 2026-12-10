@@ -7368,7 +7368,7 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             response = _run_immediate_async_handler(dashboard_auth(experiments, endpoint))
             self.assertEqual(response.status, 403)
 
-            for path in ("/analytics", "/api/analytics"):
+            for path in ("/analytics", "/api/analytics", "/futures-paper", "/api/futures-paper"):
                 private_analytics = make_mocked_request(
                     "GET", path, headers={"Cookie": f"dashboard_session={session_id}"}
                 )
@@ -7768,6 +7768,35 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertIn('data-filter="access" aria-pressed="false">Access logs</button>', response.text)
         self.assertIn("/api/access-logs?limit=200", response.text)
         self.assertIn("/api/logs?limit=100", response.text)
+
+    def test_futures_paper_menu_uses_operator_pages(self):
+        for role in ("operator", "viewer"):
+            request = {"dashboard_role": role, "csp_nonce": "test"}
+            page = _run_immediate_async_handler(self.dashboard._serve_page("overview.html", request))
+            self.assertEqual(page.text.count('href="/futures-paper"'), int(role == "operator"))
+        request = {"dashboard_role": "operator", "csp_nonce": "test"}
+        page = _run_immediate_async_handler(self.dashboard.handle_futures_paper(request))
+        self.assertIn('aria-current="page" href="/futures-paper"', page.text)
+        self.assertIn("Trial spot replay", page.text)
+
+    def test_futures_paper_compares_independent_balances_and_rejects_bad_data(self):
+        from futures_paper_view import comparison
+        stamp = datetime(2026, 12, 10, 20, tzinfo=timezone.utc)
+        book = {"state": "ready", "started_at": (stamp-timedelta(hours=2)).isoformat(),
+                "sample_hours": 2, "base": {"net_usdt": -4, "realized_usdt": 2, "trades": 1},
+                "v1": {"25": {"net_pct": .5, "trades": 3}}}
+        source = {"mode": "paper", "state": "ready", "completed_before": stamp.isoformat(), "futures_trend": book}
+        view = comparison(source, stamp)
+        self.assertEqual(view["futures"], {"balance": 9996, "net": -4, "closed_net": 2, "closes": 1})
+        self.assertEqual(view["spot_replay"], {"balance": 10050, "net": 50, "closes": 3})
+        self.assertFalse(view["delayed"])
+        self.assertTrue(comparison(source, stamp+timedelta(hours=2))["delayed"])
+        for change in ({"state": "waiting_for_data"}, {"mode": "live"},
+                       {"futures_trend": {**book, "state": "market_data_unavailable"}},
+                       {"futures_trend": {**book, "sample_hours": 9}},
+                       {"futures_trend": {**book, "base": {**book["base"], "net_usdt": None}}}):
+            with self.assertRaises(ValueError):
+                comparison({**source, **change}, stamp)
 
     def test_viewer_logs_page_does_not_render_access_filter(self):
         request = {"dashboard_role": "viewer", "csp_nonce": "test-nonce"}

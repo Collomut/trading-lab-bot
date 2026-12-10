@@ -23,6 +23,8 @@ from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from aiohttp import web
+from aiohttp import ClientError
+from futures_paper_view import read_comparison
 
 from config import BotConfig
 from exchange import AccountAccessError, ExchangeConnector
@@ -545,6 +547,8 @@ class WebDashboard:
         self.app.router.add_get('/strategy', self.handle_strategy)
         self.app.router.add_get('/trade-desk', self.handle_trade_desk)
         self.app.router.add_get('/experiments', self.handle_experiments)
+        self.app.router.add_get('/futures-paper', self.handle_futures_paper)
+        self.app.router.add_get('/api/futures-paper', self.handle_futures_paper_api)
         self.app.router.add_get('/terms', self.handle_terms)
         self.app.router.add_get('/assets/{name}', self.handle_asset)
         self.app.router.add_get('/health/liveness', self.handle_liveness)
@@ -596,6 +600,17 @@ class WebDashboard:
 
     async def handle_experiments(self, request):
         return await self._serve_page("experiments.html", request)
+
+    async def handle_futures_paper(self, request):
+        return await self._serve_page("futures_paper.html", request)
+
+    async def handle_futures_paper_api(self, request):
+        headers = {"Cache-Control": "no-store"}
+        try:
+            data = await read_comparison()
+        except (ClientError, TimeoutError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            return web.json_response({"error": "Paper comparison unavailable"}, status=503, headers=headers)
+        return web.json_response(data, headers=headers)
 
     async def handle_trade_desk(self, request):
         return await self._serve_page("trade_desk.html", request)
@@ -809,6 +824,9 @@ class WebDashboard:
         page = page.replace("<body>", f'<body data-dashboard-role="{role}">', 1)
         page = page.replace("</div></nav>", '<a class="session-logout" href="/logout">Log out</a></div></nav>', 1)
         if role == "operator":
+            attributes = 'class="nav-link active" aria-current="page"' if filename == "futures_paper.html" else 'class="nav-link"'
+            paper_link = f'<a {attributes} href="/futures-paper">Futures Paper</a>'
+            page = re.sub(r'(<div class="nav-links">.*?</a>)', r'\g<1>' + paper_link, page, count=1, flags=re.S)
             if 'href="/live"' not in page:
                 page = page.replace(
                     '<button class="theme-toggle"',
