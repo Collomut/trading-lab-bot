@@ -159,9 +159,9 @@
     const shown=candles.slice(-80),values=shown.flatMap(c=>[c.low,c.high]);if(lastPrice>0)values.push(lastPrice);
     const lo=Math.min(...values),hi=Math.max(...values),span=Math.max(hi-lo,Math.abs(hi)*0.001,1e-8),y=v=>pad.t+(hi-v)/span*(h-pad.t-pad.b),slot=(w-pad.l-pad.r)/shown.length,body=Math.max(2,slot*.58);
     ctx.font='11px system-ui,sans-serif';ctx.textAlign='right';ctx.textBaseline='middle';
-    for(let i=0;i<5;i++){const value=hi-span*i/4,yy=y(value);ctx.strokeStyle='#28333b';ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.fillStyle='#8d9aa2';ctx.fillText(format(value),w-5,yy);}
-    shown.forEach((c,i)=>{const x=pad.l+i*slot+slot/2,up=c.close>=c.open,color=up?'#33ba93':'#e06d75';ctx.strokeStyle=color;ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(x,y(c.high));ctx.lineTo(x,y(c.low));ctx.stroke();const top=y(Math.max(c.open,c.close)),bottom=y(Math.min(c.open,c.close));ctx.fillRect(x-body/2,top,body,Math.max(1,bottom-top));});
-    if(lastPrice>0){const yy=y(lastPrice);ctx.setLineDash([4,3]);ctx.strokeStyle='#53b6bb';ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.setLineDash([]);}
+    for(let i=0;i<5;i++){const value=hi-span*i/4,yy=y(value);ctx.strokeStyle='#393939';ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.fillStyle='#b8b8b8';ctx.fillText(format(value),w-5,yy);}
+    shown.forEach((c,i)=>{const x=pad.l+i*slot+slot/2,up=c.close>=c.open,color=up?'#f0f0f0':'#a7a7a7';ctx.strokeStyle=color;ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(x,y(c.high));ctx.lineTo(x,y(c.low));ctx.stroke();const top=y(Math.max(c.open,c.close)),bottom=y(Math.min(c.open,c.close));ctx.fillRect(x-body/2,top,body,Math.max(1,bottom-top));});
+    if(lastPrice>0){const yy=y(lastPrice);ctx.setLineDash([4,3]);ctx.strokeStyle='#cfcfcf';ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.setLineDash([]);}
   }
   async function loadCandles() {
     const symbol=$('live-symbol').value,timeframe=$('live-timeframe').value;if(!symbol)return;

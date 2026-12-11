@@ -84,7 +84,7 @@
   <!-- Footer Info & Disclaimers -->
   <div class="chart-foot">
     <span id="chart-range">—</span>
-    <span id="chart-meta">Loaded-candle range · scroll to zoom · drag to pan · reference only</span>
+    <span id="chart-meta">Hollow candles rise · solid candles fall · scroll to zoom · drag to pan</span>
   </div>
   <div id="chart-error" class="help error-text" aria-live="polite"></div>
 </section>
@@ -471,8 +471,13 @@ function render() {
       ctx.stroke();
 
       // Body
-      ctx.fillStyle = color;
-      ctx.fillRect(Math.round(cx - bodyW / 2), Math.round(topY), Math.round(bodyW), Math.round(bodyH));
+      const left = Math.round(cx - bodyW / 2);
+      const top = Math.round(topY);
+      const width = Math.round(bodyW);
+      const height = Math.round(bodyH);
+      ctx.fillStyle = isUp ? style.getPropertyValue('--paper').trim() : color;
+      ctx.fillRect(left, top, width, height);
+      if (isUp) ctx.strokeRect(left, top, width, height);
     }
   }
 
@@ -498,8 +503,8 @@ function render() {
 
   if (chartState.indicators) {
     if (chartState.showMA7) drawLine(chartState.indicators.ma7, accent, 1.4);
-    if (chartState.showMA25) drawLine(chartState.indicators.ma25, color('--series-blue'), 1.4);
-    if (chartState.showEMA99) drawLine(chartState.indicators.ema99, color('--series-violet'), 1.4);
+    if (chartState.showMA25) drawLine(chartState.indicators.ma25, color('--series-secondary'), 1.4);
+    if (chartState.showEMA99) drawLine(chartState.indicators.ema99, color('--series-tertiary'), 1.4);
   }
 
   // 7. Highest & Lowest Markers

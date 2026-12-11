@@ -89,14 +89,14 @@
     if (!candles.length) return;
     const style = getComputedStyle(document.documentElement);
     const colorValue = name => style.getPropertyValue(name).trim();
-    const upColor = colorValue('--green'), downColor = colorValue('--red');
+    const upColor = colorValue('--green'), downColor = colorValue('--red'), surface = colorValue('--paper');
     const shown = candles.slice(-70), lows = shown.map(c=>c.low), highs = shown.map(c=>c.high);
     if(Number.isFinite(chartPrice)&&chartPrice>0){lows.push(chartPrice);highs.push(chartPrice);}
     const lo=Math.min(...lows), hi=Math.max(...highs), span=Math.max(hi-lo,Math.abs(hi)*0.001,1e-8);
     const y=v=>pad.t+(hi-v)/span*(h-pad.t-pad.b), slot=(w-pad.l-pad.r)/shown.length, body=Math.max(2,slot*.58);
     ctx.font='11px system-ui, sans-serif'; ctx.textAlign='right'; ctx.textBaseline='middle';
     for(let i=0;i<5;i++){const val=hi-span*i/4, yy=y(val);ctx.strokeStyle=colorValue('--line');ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.fillStyle=colorValue('--muted');ctx.fillText(number(val),w-6,yy);}
-    shown.forEach((c,i)=>{const x=pad.l+i*slot+slot/2, up=c.close>=c.open, color=up?upColor:downColor;ctx.strokeStyle=color;ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(x,y(c.high));ctx.lineTo(x,y(c.low));ctx.stroke();const top=y(Math.max(c.open,c.close)), bottom=y(Math.min(c.open,c.close));ctx.fillRect(x-body/2,top,body,Math.max(1,bottom-top));});
+    shown.forEach((c,i)=>{const x=pad.l+i*slot+slot/2, up=c.close>=c.open, color=up?upColor:downColor;ctx.strokeStyle=color;ctx.fillStyle=up?surface:color;ctx.beginPath();ctx.moveTo(x,y(c.high));ctx.lineTo(x,y(c.low));ctx.stroke();const top=y(Math.max(c.open,c.close)), bottom=y(Math.min(c.open,c.close));const height=Math.max(1,bottom-top);ctx.fillRect(x-body/2,top,body,height);if(up)ctx.strokeRect(x-body/2,top,body,height);});
     const last=shown[shown.length-1], quote=Number.isFinite(chartPrice)&&chartPrice>0?chartPrice:last.close, yy=y(quote);ctx.setLineDash([4,3]);ctx.strokeStyle=colorValue('--accent');ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.setLineDash([]);
     ctx.fillStyle=colorValue('--accent');ctx.fillRect(w-pad.r+3,yy-10,pad.r-5,20);ctx.fillStyle=colorValue('--on-accent');ctx.textAlign='center';ctx.fillText(number(quote),w-pad.r/2,yy);
   }

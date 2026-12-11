@@ -62,7 +62,7 @@ const svgNS='http://www.w3.org/2000/svg';
 function svgEl(tag,attrs={},text=''){const node=document.createElementNS(svgNS,tag);for(const [key,value] of Object.entries(attrs))node.setAttribute(key,String(value));if(text)node.textContent=text;return node}
 function finishLoading(){document.querySelectorAll('[data-skeleton]').forEach(el=>{el.removeAttribute('data-skeleton');el.setAttribute('aria-busy','false')})}
 function pointTime(row){const value=Date.parse(row.exit_time||row.recorded_at||'');return Number.isFinite(value)?value:null}
-function drawLineChart(svg,points,{valueKey,labelKey,color='#d7a83e',zeroLine=false}={}){
+function drawLineChart(svg,points,{valueKey,labelKey,color='var(--accent)',zeroLine=false}={}){
   svg.replaceChildren();if(!points.length)return false;
   const W=900,H=300,L=82,R=22,T=18,B=42,PW=W-L-R,PH=H-T-B;
   const vals=points.map(p=>Number(p[valueKey]));let min=Math.min(...vals),max=Math.max(...vals);
