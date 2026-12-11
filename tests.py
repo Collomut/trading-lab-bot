@@ -7792,6 +7792,17 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertIn('aria-current="page" href="/futures-paper"', page.text)
         self.assertIn("Trial spot replay", page.text)
 
+    def test_paper_destinations_are_direct_and_role_scoped(self):
+        from dashboard import _paper_navigation
+        shared = {"/", "/strategy", "/logs", "/terms", "/logout"}
+        private = {"/positions", "/history", "/analytics", "/trade-desk", "/experiments",
+                   "/futures-paper", "/live"}
+        for role, expected in (("viewer", shared), ("operator", shared | private)):
+            nav = _paper_navigation("strategy.html", role)
+            self.assertNotIn("<details", nav)
+            self.assertEqual(set(re.findall(r'href="([^"]+)"', nav)), expected)
+            self.assertIn('aria-current="page" href="/strategy"', nav)
+
     def test_futures_paper_compares_independent_balances_and_rejects_bad_data(self):
         from futures_paper_view import comparison
         stamp = datetime(2026, 12, 10, 20, tzinfo=timezone.utc)

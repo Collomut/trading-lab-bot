@@ -9,17 +9,12 @@
   <section class="card metric-card"><div class="metric-label">Open positions</div><strong class="metric" id="open-count">—</strong><div class="metric-label">Total estimated P&amp;L <span id="pnl">—</span></div></section>
 </div>
 <div id="spot-protection" class="notice compact" hidden><strong>Manual position</strong><span id="spot-protection-text"></span><a href="/positions">View positions</a></div>
-<section id="trading-controls" class="card trading-controls-card"><div class="trading-controls-header"><h2>Spot controls</h2></div><div class="trading-controls-actions"><button id="entry-control" type="button" class="button">Pause entries</button><button id="emergency-stop" type="button" class="button secondary">Emergency stop</button><a id="review-positions-link" class="button secondary" href="/positions" hidden style="display:none">Review open positions</a><button id="review-demo-reset" type="button" class="button secondary" hidden style="display:none">Review Demo reset</button><button id="review-demo-balance" type="button" class="button secondary" hidden style="display:none">Review balance mismatch</button><button id="reconcile-external-close" type="button" class="button secondary" hidden style="display:none">Verify completed Demo sell</button><button id="review-closed-trade" type="button" class="button secondary" hidden style="display:none">Verify closed trade P&amp;L</button><details class="spot-tools"><summary>More controls</summary><div class="trading-controls-actions"><button id="reconcile-orders" type="button" class="button secondary">Reconcile orders only</button><button id="run-cycle" type="button" class="button secondary">Run check now</button><button id="test-alert" type="button" class="button secondary">Test alerts</button><button id="testnet-smoke" type="button" class="button secondary" hidden style="display:none">One-time Testnet smoke trade · up to $10</button></div></details></div><span id="reconcile-demo-sell-help" class="help" hidden style="display:none">Use only after Binance Demo already shows the sell as filled. This verifies and records that sale; it does not place an order.</span><span id="control-status" class="help" aria-live="polite"></span><span id="control-action-status" class="help" role="status" aria-live="polite" hidden></span></section>
-<section class="market-pulse card" aria-labelledby="market-pulse-title">
-  <div class="pulse-heading"><div><h2 id="market-pulse-title">Market signals</h2><p class="help">Latest completed-candle signals, selected strategy, and the rules still waiting. A BUY signal must also pass account, risk, and execution checks.</p></div><div class="pulse-updated"><span class="pulse-live-dot" aria-hidden="true"></span><span id="pulse-updated">Waiting for market data</span></div></div>
-  <div id="pulse-summary" class="pulse-summary" aria-live="polite">Connecting to the latest strategy checks…</div>
-  <details class="spot-disclosure"><summary>Signals by coin</summary><div id="market-pulse-grid" class="market-pulse-grid"><div class="pulse-loading"><span class="pulse-loader" aria-hidden="true"></span><span>Loading market checks</span></div></div></details>
-</section>
-
-<details class="card chart-card spot-disclosure" id="market-chart"><summary>Price chart</summary>
+<div class="overview-jumps" aria-label="Overview sections"><a href="#market-chart">Price chart</a><a href="#market-signals">Market signals</a><a class="controls-jump" href="#trading-controls">Spot controls</a></div>
+<section id="trading-controls" class="card trading-controls-card"><div class="trading-controls-header"><h2>Spot controls</h2></div><div class="trading-controls-actions"><button id="entry-control" type="button" class="button">Pause entries</button><button id="emergency-stop" type="button" class="button secondary">Emergency stop</button><a id="review-positions-link" class="button secondary" href="/positions" hidden style="display:none">Review open positions</a><button id="review-demo-reset" type="button" class="button secondary" hidden style="display:none">Review Demo reset</button><button id="review-demo-balance" type="button" class="button secondary" hidden style="display:none">Review balance mismatch</button><button id="reconcile-external-close" type="button" class="button secondary" hidden style="display:none">Verify completed Demo sell</button><button id="review-closed-trade" type="button" class="button secondary" hidden style="display:none">Verify closed trade P&amp;L</button><button id="reconcile-orders" type="button" class="button secondary">Reconcile orders only</button><button id="run-cycle" type="button" class="button secondary">Run check now</button><button id="test-alert" type="button" class="button secondary">Test alerts</button><button id="testnet-smoke" type="button" class="button secondary" hidden style="display:none">One-time Testnet smoke trade · up to $10</button></div><span id="reconcile-demo-sell-help" class="help" hidden style="display:none">Use only after Binance Demo already shows the sell as filled. This verifies and records that sale; it does not place an order.</span><span id="control-status" class="help" aria-live="polite"></span><span id="control-action-status" class="help" role="status" aria-live="polite" hidden></span></section>
+<section class="card chart-card" id="market-chart" aria-labelledby="chart-title">
   <div class="chart-heading">
     <div class="chart-brand-row">
-      <h2 id="chart-title">Market</h2>
+      <h2 id="chart-title">Price chart</h2>
     </div>
     <div class="chart-controls">
       <select id="symbol" aria-label="Trading pair"></select>
@@ -92,7 +87,13 @@
     <span id="chart-meta">Loaded-candle range · scroll to zoom · drag to pan · reference only</span>
   </div>
   <div id="chart-error" class="help error-text" aria-live="polite"></div>
-</details>
+</section>
+<section class="market-pulse card" id="market-signals" aria-labelledby="market-pulse-title">
+  <div class="pulse-heading"><div><h2 id="market-pulse-title">Market signals</h2><p class="help">Latest completed-candle signals, selected strategy, and the rules still waiting. A BUY signal must also pass account, risk, and execution checks.</p></div><div class="pulse-updated"><span class="pulse-live-dot" aria-hidden="true"></span><span id="pulse-updated">Waiting for market data</span></div></div>
+  <div id="pulse-summary" class="pulse-summary" aria-live="polite">Connecting to the latest strategy checks…</div>
+  <div id="market-pulse-grid" class="market-pulse-grid"><div class="pulse-loading"><span class="pulse-loader" aria-hidden="true"></span><span>Loading market checks</span></div></div>
+</section>
+
 <footer><strong>Practice mode</strong> · <span id="mode">Checking account mode…</span>. App-monitored exits can fail during outages.</footer></main>
 
 <script>
@@ -754,7 +755,7 @@ function drawChart(data) {
   badge.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
   badge.className = `tag ${up ? 'positive' : 'negative'}`;
 
-  $('chart-title').textContent = 'Market';
+  $('chart-title').textContent = 'Price chart';
   $('chart-range').textContent = `${new Date(Number(first.time)).toLocaleString()} — ${new Date(Number(last.time)).toLocaleString()}`;
   $('chart-error').textContent = '';
 
@@ -767,7 +768,6 @@ function drawChart(data) {
 }
 
 async function loadChart() {
-  if (!$('market-chart').open) return;
   const pair = $('symbol').value;
   if (!pair) return;
   const overlay = $('chart-loading-overlay');
@@ -1146,8 +1146,8 @@ function renderMarketPulse(d) {
       const select = $('symbol');
       if ([...select.options].some(option => option.value === symbol)) {
         select.value = symbol;
-        if ($('market-chart').open) loadChart();
-        else $('market-chart').open = true;
+        loadChart();
+        $('market-chart').scrollIntoView({block: 'start'});
         $('chart-title').textContent = symbol;
       }
     });
@@ -1299,7 +1299,6 @@ $('timeframe').addEventListener('change', () => {
   loadChart();
 });
 
-$('market-chart').addEventListener('toggle', () => { if ($('market-chart').open) loadChart(); });
 initChartInteractivity();
 refreshStatus();
 setInterval(refreshStatus, 10000);

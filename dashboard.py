@@ -501,22 +501,23 @@ def _paper_navigation(filename, role):
         attrs = 'class="nav-link active" aria-current="page"' if filename == page + ".html" else 'class="nav-link"'
         return f'<a {attrs} href="{path}">{title}</a>'
 
-    primary = [("/", "Overview")]
-    more = [("/strategy", "Strategy"), ("/logs", "Decision logs"), ("/terms", "Glossary")]
+    destinations = [("/", "Overview")]
     live = ""
     if role == "operator":
-        primary += [("/positions", "Positions"), ("/futures-paper", "Futures Paper")]
-        more = [("/trade-desk", "Trade desk"), ("/history", "Trade history"),
-                ("/analytics", "Analytics"), ("/experiments", "Experiments"), *more]
+        destinations += [("/futures-paper", "Futures Paper"), ("/positions", "Positions"),
+                         ("/trade-desk", "Trade desk"), ("/history", "Trade history"),
+                         ("/analytics", "Analytics")]
         live = '<a class="nav-link workspace-switch" href="/live" data-live-switch>Live workspace</a>'
-    primary_links = "".join(link(*item) for item in primary)
-    menu_links = "".join(link(*item) for item in more)
+    destinations.append(("/strategy", "Strategy"))
+    if role == "operator":
+        destinations.append(("/experiments", "Experiments"))
+    destinations += [("/logs", "Decision logs"), ("/terms", "Glossary")]
+    links = "".join(link(*item) for item in destinations)
     return f'''<nav class="paper-nav" aria-label="Dashboard"><div class="nav-inner">
-      <a class="brand" href="/">TRADING LAB</a><div class="nav-links">{primary_links}
-      <details class="paper-menu"><summary>Menu</summary><div class="paper-menu-panel">
-      {menu_links}{live}<a class="session-logout" href="/logout">Log out</a></div></details></div>
+      <a class="brand" href="/">Trading Lab</a><div class="nav-links">{links}</div>
+      <div class="paper-utilities">{live}<a class="session-logout" href="/logout">Log out</a>
       <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode"><span aria-hidden="true">◐</span><span data-theme-label>Dark mode</span></button>
-      </div></nav>'''
+      </div></div></nav>'''
 
 
 class WebDashboard:
