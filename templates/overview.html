@@ -262,7 +262,11 @@ function render() {
   ctx.scale(dpr, dpr);
 
   const W = rect.width, H = rect.height;
-  const isDark = document.documentElement.dataset.theme === 'dark';
+  const style = getComputedStyle(document.documentElement);
+  const color = name => style.getPropertyValue(name).trim();
+  const green = color('--green');
+  const red = color('--red');
+  const accent = color('--accent');
 
   const L = 12;
   const R = 76; // Price scale width
@@ -333,12 +337,12 @@ function render() {
   const bodyW = Math.max(2, Math.min(22, slotW * 0.72));
 
   // 1. Background
-  ctx.fillStyle = isDark ? '#080808' : '#ffffff';
+  ctx.fillStyle = color('--paper');
   ctx.fillRect(0, 0, W, H);
 
   // 2. Horizontal Price Gridlines & Scale
-  const gridColor = isDark ? 'rgba(255, 255, 255, 0.05)' : '#edf2f7';
-  const textColor = isDark ? '#848e9c' : '#64748b';
+  const gridColor = color('--line');
+  const textColor = color('--muted');
   const priceSteps = 5;
   ctx.lineWidth = 1;
   ctx.setLineDash([3, 5]);
@@ -382,7 +386,7 @@ function render() {
 
   // 4. Volume Sub-panel
   if (showVol) {
-    ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.08)' : '#e2e8f0';
+    ctx.strokeStyle = gridColor;
     ctx.beginPath();
     ctx.moveTo(L, Math.round(volTop - 4) + 0.5);
     ctx.lineTo(W - R, Math.round(volTop - 4) + 0.5);
@@ -399,14 +403,12 @@ function render() {
       const vy = yVol(c.volume);
       const vh = Math.max(1, volBottom - vy);
       const cx = x(i);
-      ctx.fillStyle = isUp
-        ? (isDark ? 'rgba(14, 203, 129, 0.45)' : 'rgba(14, 203, 129, 0.55)')
-        : (isDark ? 'rgba(246, 70, 93, 0.45)' : 'rgba(246, 70, 93, 0.55)');
+      ctx.fillStyle = (isUp ? green : red) + '80';
       ctx.fillRect(Math.round(cx - bodyW / 2), Math.round(vy), Math.round(bodyW), Math.round(vh));
     }
 
     if (chartState.indicators && chartState.indicators.volMa) {
-      ctx.strokeStyle = isDark ? 'rgba(132, 142, 156, 0.6)' : '#94a3b8';
+      ctx.strokeStyle = textColor;
       ctx.lineWidth = 1.1;
       ctx.beginPath();
       let hasStarted = false;
@@ -425,13 +427,11 @@ function render() {
   }
 
   // 5. Candlesticks or Area Mode
-  const green = '#0ecb81';
-  const red = '#f6465d';
 
   if (chartState.viewMode === 'area') {
     const grad = ctx.createLinearGradient(0, T, 0, priceBottom);
-    grad.addColorStop(0, 'rgba(240, 185, 11, 0.35)');
-    grad.addColorStop(1, 'rgba(240, 185, 11, 0.0)');
+    grad.addColorStop(0, accent + '40');
+    grad.addColorStop(1, accent + '00');
 
     ctx.beginPath();
     ctx.moveTo(x(0), yPrice(visCandles[0].close));
@@ -444,7 +444,7 @@ function render() {
     ctx.fillStyle = grad;
     ctx.fill();
 
-    ctx.strokeStyle = '#f0b90b';
+    ctx.strokeStyle = accent;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(x(0), yPrice(visCandles[0].close));
@@ -497,9 +497,9 @@ function render() {
   }
 
   if (chartState.indicators) {
-    if (chartState.showMA7) drawLine(chartState.indicators.ma7, '#f0b90b', 1.4);
-    if (chartState.showMA25) drawLine(chartState.indicators.ma25, '#00f0ff', 1.4);
-    if (chartState.showEMA99) drawLine(chartState.indicators.ema99, '#b388ff', 1.4);
+    if (chartState.showMA7) drawLine(chartState.indicators.ma7, accent, 1.4);
+    if (chartState.showMA25) drawLine(chartState.indicators.ma25, color('--series-blue'), 1.4);
+    if (chartState.showEMA99) drawLine(chartState.indicators.ema99, color('--series-violet'), 1.4);
   }
 
   // 7. Highest & Lowest Markers
@@ -552,7 +552,7 @@ function render() {
   roundRect(ctx, badgeX, badgeY, badgeW, badgeH, 3);
   ctx.fill();
 
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = color('--on-accent');
   ctx.font = '600 10px system-ui, -apple-system, "Segoe UI", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -576,7 +576,7 @@ function render() {
 
       // Vertical dashed line
       ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.35)' : 'rgba(0, 0, 0, 0.25)';
+      ctx.strokeStyle = textColor;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(Math.round(hx) + 0.5, T);
@@ -592,13 +592,13 @@ function render() {
 
       // Price badge on right axis at my
       const hoverPrice = yToPrice(my);
-      ctx.fillStyle = isDark ? '#252525' : '#334155';
+      ctx.fillStyle = color('--ink');
       roundRect(ctx, badgeX, my - 9, badgeW, 18, 3);
       ctx.fill();
-      ctx.strokeStyle = isDark ? '#475569' : '#94a3b8';
+      ctx.strokeStyle = gridColor;
       ctx.stroke();
 
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = color('--paper');
       ctx.font = '600 10px system-ui, -apple-system, "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -612,13 +612,13 @@ function render() {
       ctx.font = '10px system-ui, -apple-system, "Segoe UI", sans-serif';
       const textW = ctx.measureText(timeStr).width + 12;
       const timeX = Math.max(L, Math.min(W - R - textW, hx - textW / 2));
-      ctx.fillStyle = isDark ? '#252525' : '#334155';
+      ctx.fillStyle = color('--ink');
       roundRect(ctx, timeX, H - B + 2, textW, 18, 3);
       ctx.fill();
-      ctx.strokeStyle = isDark ? '#475569' : '#94a3b8';
+      ctx.strokeStyle = gridColor;
       ctx.stroke();
 
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = color('--paper');
       ctx.textAlign = 'center';
       ctx.fillText(timeStr, timeX + textW / 2, H - B + 11);
 
@@ -688,8 +688,8 @@ function updateTooltip(candle, origIdx, hx, my, W, H) {
     <div class="tooltip-row"><span class="lbl">Open:</span><span class="val">${formatPrice(candle.open)}</span></div>
     <div class="tooltip-row"><span class="lbl">High:</span><span class="val">${formatPrice(candle.high)}</span></div>
     <div class="tooltip-row"><span class="lbl">Low:</span><span class="val">${formatPrice(candle.low)}</span></div>
-    <div class="tooltip-row"><span class="lbl">Close:</span><span class="val" style="color:${isUp?'#0ecb81':'#f6465d'}">${formatPrice(candle.close)}</span></div>
-    <div class="tooltip-row"><span class="lbl">Change:</span><span class="val" style="color:${isUp?'#0ecb81':'#f6465d'}">${sign}${chgPct.toFixed(2)}% (${sign}${formatPrice(chgAmt)})</span></div>
+    <div class="tooltip-row"><span class="lbl">Close:</span><span class="val" style="color:${isUp?'var(--green)':'var(--red)'}">${formatPrice(candle.close)}</span></div>
+    <div class="tooltip-row"><span class="lbl">Change:</span><span class="val" style="color:${isUp?'var(--green)':'var(--red)'}">${sign}${chgPct.toFixed(2)}% (${sign}${formatPrice(chgAmt)})</span></div>
     <div class="tooltip-row"><span class="lbl">Amplitude:</span><span class="val">${amp.toFixed(2)}%</span></div>
     <div class="tooltip-row"><span class="lbl">Volume:</span><span class="val">${Number(candle.volume).toLocaleString(undefined, {maximumFractionDigits:2})}</span></div>
   `;

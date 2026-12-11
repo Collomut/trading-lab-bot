@@ -87,15 +87,18 @@
     const w = rect.width, h = rect.height, pad = {l:10,r:66,t:18,b:28};
     ctx.clearRect(0,0,w,h);
     if (!candles.length) return;
+    const style = getComputedStyle(document.documentElement);
+    const colorValue = name => style.getPropertyValue(name).trim();
+    const upColor = colorValue('--green'), downColor = colorValue('--red');
     const shown = candles.slice(-70), lows = shown.map(c=>c.low), highs = shown.map(c=>c.high);
     if(Number.isFinite(chartPrice)&&chartPrice>0){lows.push(chartPrice);highs.push(chartPrice);}
     const lo=Math.min(...lows), hi=Math.max(...highs), span=Math.max(hi-lo,Math.abs(hi)*0.001,1e-8);
     const y=v=>pad.t+(hi-v)/span*(h-pad.t-pad.b), slot=(w-pad.l-pad.r)/shown.length, body=Math.max(2,slot*.58);
     ctx.font='11px system-ui, sans-serif'; ctx.textAlign='right'; ctx.textBaseline='middle';
-    for(let i=0;i<5;i++){const val=hi-span*i/4, yy=y(val);ctx.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue('--line').trim()||'#303030';ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--muted').trim()||'#888';ctx.fillText(number(val),w-6,yy);}
-    shown.forEach((c,i)=>{const x=pad.l+i*slot+slot/2, up=c.close>=c.open, color=up?'#27bd8a':'#f04e63';ctx.strokeStyle=color;ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(x,y(c.high));ctx.lineTo(x,y(c.low));ctx.stroke();const top=y(Math.max(c.open,c.close)), bottom=y(Math.min(c.open,c.close));ctx.fillRect(x-body/2,top,body,Math.max(1,bottom-top));});
-    const last=shown[shown.length-1], quote=Number.isFinite(chartPrice)&&chartPrice>0?chartPrice:last.close, yy=y(quote);ctx.setLineDash([4,3]);ctx.strokeStyle='#d7b252';ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.setLineDash([]);
-    ctx.fillStyle='#d7b252';ctx.fillRect(w-pad.r+3,yy-10,pad.r-5,20);ctx.fillStyle='#111';ctx.textAlign='center';ctx.fillText(number(quote),w-pad.r/2,yy);
+    for(let i=0;i<5;i++){const val=hi-span*i/4, yy=y(val);ctx.strokeStyle=colorValue('--line');ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.fillStyle=colorValue('--muted');ctx.fillText(number(val),w-6,yy);}
+    shown.forEach((c,i)=>{const x=pad.l+i*slot+slot/2, up=c.close>=c.open, color=up?upColor:downColor;ctx.strokeStyle=color;ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(x,y(c.high));ctx.lineTo(x,y(c.low));ctx.stroke();const top=y(Math.max(c.open,c.close)), bottom=y(Math.min(c.open,c.close));ctx.fillRect(x-body/2,top,body,Math.max(1,bottom-top));});
+    const last=shown[shown.length-1], quote=Number.isFinite(chartPrice)&&chartPrice>0?chartPrice:last.close, yy=y(quote);ctx.setLineDash([4,3]);ctx.strokeStyle=colorValue('--accent');ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle=colorValue('--accent');ctx.fillRect(w-pad.r+3,yy-10,pad.r-5,20);ctx.fillStyle=colorValue('--on-accent');ctx.textAlign='center';ctx.fillText(number(quote),w-pad.r/2,yy);
   }
   async function loadCandles() {
     const symbol=$('desk-symbol').value, timeframe=$('desk-timeframe').value;if(!symbol)return;
@@ -233,6 +236,7 @@
     }catch(error){out.textContent=error instanceof TypeError?'Connection lost before the sell result arrived. Check Logs and Binance Demo order history before retrying.':`Sell response failed (${error.name}). Check Logs and Binance Demo order history before retrying.`;out.className='help negative';}
     finally{await refreshStatus();}
   });
+  new MutationObserver(draw).observe(document.documentElement, {attributes:true,attributeFilter:['data-theme']});
   new ResizeObserver(draw).observe(canvas);
   refreshStatus().then(loadCandles);refreshActivity();
   refreshTimer=setInterval(()=>{refreshStatus();loadCandles();refreshActivity();},15000);

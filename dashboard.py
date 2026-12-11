@@ -848,6 +848,10 @@ class WebDashboard:
         # Render it into the page so presentation can hide controls as well;
         # server-side route checks remain the actual security boundary.
         role = request.get("dashboard_role", "operator")
+        # Apply the saved theme before first paint on authenticated paper pages.
+        page = page.replace("<head>", """<head>
+<script>try { if (localStorage.getItem('trading-lab-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch {}</script>
+<style media="(prefers-reduced-motion: no-preference)">@view-transition { navigation: auto; }</style>""", 1)
         page = page.replace("<body>", f'<body data-dashboard-role="{role}">', 1)
         page = page.replace("<!--PAPER_NAV-->", _paper_navigation(filename, role), 1)
         if role == "operator":
