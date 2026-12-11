@@ -2405,3 +2405,51 @@ footer { max-width: 86ch; line-height: 1.6; }
   .container > *, [data-skeleton] { animation: none !important; }
   .button:hover:not(:disabled), .theme-toggle:hover { transform: none; }
 }
+
+.paper-nav .nav-links { justify-content: flex-start; overflow: visible; }
+.paper-menu { position: relative; }
+.paper-menu summary, .spot-disclosure > summary, .spot-tools > summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 650;
+}
+.paper-menu summary { padding: 8px 10px; font-size: 13px; }
+.paper-menu-panel {
+  position: absolute;
+  z-index: 12;
+  top: 100%;
+  inset-inline-end: 0;
+  min-width: 185px;
+  max-height: 65vh;
+  overflow-y: auto;
+  display: grid;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 12px 28px rgb(0 0 0 / .16);
+}
+.paper-menu-panel .nav-link, .paper-menu-panel .session-logout {
+  padding: 9px 12px;
+  margin: 0;
+}
+.spot-metrics { grid-template-columns: 1.3fr 1fr 1fr; gap: 12px; }
+.spot-metrics .metric-card { display: grid; align-content: center; gap: 7px; min-height: 142px; }
+.spot-metrics .metric { margin: 0; font-variant-numeric: tabular-nums; }
+.spot-metrics .spot-value { background: #163936; border-color: #244e47; color: #fff; }
+.spot-value .metric-label { color: #c7dfd9; }
+.spot-overview #spot-protection[hidden] { display: none; }
+.spot-overview #spot-protection { background: var(--wait-soft); color: var(--wait-ink); }
+.spot-overview #spot-protection a { margin-inline-start: auto; }
+.spot-overview h2 { margin: 0; font-size: 1.12rem; }
+.spot-overview #control-status:empty { display: none; }
+.spot-tools > summary { padding: 8px; font-size: .88rem; }
+.spot-disclosure > summary { padding-block: 5px; }
+.spot-tools[open] > .trading-controls-actions, .spot-disclosure[open] > summary { margin-bottom: 12px; }
+@media (max-width: 700px) {
+  .paper-nav .nav-inner { row-gap: 4px; }
+  .paper-nav .nav-links { justify-content: space-between; gap: 0; flex-wrap: wrap; }
+  .spot-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .spot-metrics .spot-value { grid-column: 1 / -1; }
+  .spot-metrics .metric-card { min-height: 100px; }
+}

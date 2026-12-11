@@ -2246,6 +2246,19 @@ class TestExchangeConnectorAndSecurity(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "did not confirm post-only buy outcome"):
             connector.place_post_only_limit_buy("SOL/USDT", "1", "67.80", "manual-2")
 
+    def test_spot_post_only_rejection_through_ccxt_message_parser(self):
+        from exchange import _is_binance_spot_post_only_rejection
+        exchange = ccxt.binance()
+        for message, expected in (("Order would immediately match and take.", True),
+                                  ("Stop price would trigger immediately.", False)):
+            body = {"code": -2010, "msg": message}
+            with self.assertRaises(ccxt.OrderImmediatelyFillable) as caught:
+                exchange.handle_errors(400, "Bad Request", "https://api.binance.com/api/v3/order",
+                                       "POST", {}, json.dumps(body), body, {}, None)
+            self.assertEqual(_is_binance_spot_post_only_rejection(caught.exception), expected)
+        self.assertFalse(_is_binance_spot_post_only_rejection(ccxt.RequestTimeout(
+            'binance {"code":-2010,"msg":"Order would immediately match and take."}')))
+
     @patch("exchange.ccxt.binance")
     def test_live_exchange_initialization_is_refused(self, binance_factory):
         config = ExchangeConfig(
@@ -8299,7 +8312,8 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         positions = (Path("templates") / "positions.html").read_text(encoding="utf-8")
         dashboard = (Path("dashboard.py")).read_text(encoding="utf-8")
         engine = (Path("bot_engine.py")).read_text(encoding="utf-8")
-        self.assertIn('href="/trade-desk">Trade desk', overview)
+        from dashboard import _paper_navigation
+        self.assertIn('href="/trade-desk">Trade desk', _paper_navigation("overview.html", "operator"))
         self.assertNotIn('id="manual-demo-trade"', overview)
         self.assertIn("Manual order", trade_desk)
         self.assertIn("Fees, slippage, gaps, and outages can cause losses", trade_desk)
@@ -8351,12 +8365,15 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
     def test_template_html_mobile_meta_and_navigation_integrity(self):
         """Verify all templates have responsive viewport meta tags and balanced navigation."""
         templates_dir = Path(__file__).parent / "templates"
-        template_files = ["overview.html", "positions.html", "history.html", "strategy.html", "glossary.html"]
+        from dashboard import _paper_navigation
+        template_files = [p.name for p in templates_dir.glob("*.html") if p.name != "live_workspace.html"]
 
         for filename in template_files:
             file_path = templates_dir / filename
             self.assertTrue(file_path.exists(), f"{filename} must exist")
             html = file_path.read_text(encoding="utf-8")
+            self.assertEqual(html.count("<!--PAPER_NAV-->"), 1)
+            html = html.replace("<!--PAPER_NAV-->", _paper_navigation(filename, "operator"))
 
             self.assertIn('name="viewport"', html, f"{filename} missing viewport meta tag")
             self.assertIn('content="width=device-width', html, f"{filename} missing width=device-width")

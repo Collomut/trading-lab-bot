@@ -31,6 +31,14 @@ class PostOnlyOrderRejected(RuntimeError):
 
 def _is_binance_spot_post_only_rejection(exc: Exception) -> bool:
     """Recognize only Binance Spot's definite LIMIT_MAKER no-fill response."""
+    # CCXT's exact-message handler drops the original JSON and numeric code.
+    if (isinstance(exc, ccxt.OrderImmediatelyFillable)
+            and str(exc) == "binance Order would immediately match and take."):
+        return True
+    if not isinstance(exc, ccxt.InvalidOrder):
+        # Some CCXT versions use ExchangeError for an unmapped Binance code.
+        if type(exc) is not ccxt.ExchangeError:
+            return False
     try:
         match = re.search(r"\{.*\}", str(exc), flags=re.DOTALL)
         payload = json.loads(match.group(0)) if match else None

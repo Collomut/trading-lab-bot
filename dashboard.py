@@ -493,6 +493,32 @@ def dashboard_bind_host():
     return "0.0.0.0" if railway else "127.0.0.1"
 
 
+def _paper_navigation(filename, role):
+    def link(path, title):
+        page = path.strip("/").replace("-", "_") or "overview"
+        if page == "terms":
+            page = "glossary"
+        attrs = 'class="nav-link active" aria-current="page"' if filename == page + ".html" else 'class="nav-link"'
+        return f'<a {attrs} href="{path}">{title}</a>'
+
+    primary = [("/", "Overview")]
+    more = [("/strategy", "Strategy"), ("/logs", "Decision logs"), ("/terms", "Glossary")]
+    live = ""
+    if role == "operator":
+        primary += [("/positions", "Positions"), ("/futures-paper", "Futures Paper")]
+        more = [("/trade-desk", "Trade desk"), ("/history", "Trade history"),
+                ("/analytics", "Analytics"), ("/experiments", "Experiments"), *more]
+        live = '<a class="nav-link workspace-switch" href="/live" data-live-switch>Live workspace</a>'
+    primary_links = "".join(link(*item) for item in primary)
+    menu_links = "".join(link(*item) for item in more)
+    return f'''<nav class="paper-nav" aria-label="Dashboard"><div class="nav-inner">
+      <a class="brand" href="/">TRADING LAB</a><div class="nav-links">{primary_links}
+      <details class="paper-menu"><summary>Menu</summary><div class="paper-menu-panel">
+      {menu_links}{live}<a class="session-logout" href="/logout">Log out</a></div></details></div>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode"><span aria-hidden="true">◐</span><span data-theme-label>Dark mode</span></button>
+      </div></nav>'''
+
+
 class WebDashboard:
     def __init__(self, port: int = None):
         self.port = port or int(os.getenv("PORT", 5000))
@@ -822,25 +848,8 @@ class WebDashboard:
         # server-side route checks remain the actual security boundary.
         role = request.get("dashboard_role", "operator")
         page = page.replace("<body>", f'<body data-dashboard-role="{role}">', 1)
-        page = page.replace("</div></nav>", '<a class="session-logout" href="/logout">Log out</a></div></nav>', 1)
+        page = page.replace("<!--PAPER_NAV-->", _paper_navigation(filename, role), 1)
         if role == "operator":
-            attributes = 'class="nav-link active" aria-current="page"' if filename == "futures_paper.html" else 'class="nav-link"'
-            paper_link = f'<a {attributes} href="/futures-paper">Futures Paper</a>'
-            page = re.sub(r'(<div class="nav-links">.*?</a>)', r'\g<1>' + paper_link, page, count=1, flags=re.S)
-            if 'href="/live"' not in page:
-                page = page.replace(
-                    '<button class="theme-toggle"',
-                    '<a class="nav-link workspace-switch" href="/live" data-live-switch>Live</a>'
-                    '<button class="theme-toggle"',
-                    1,
-                )
-            if 'href="/analytics"' not in page:
-                page = page.replace(
-                    '<button class="theme-toggle"',
-                    '<a class="nav-link" href="/analytics">Analytics</a>'
-                    '<button class="theme-toggle"',
-                    1,
-                )
             page = page.replace(
                 "<!--ACCESS_LOG_FILTER-->",
                 '<button class="log-filter" type="button" data-filter="access" aria-pressed="false">Access logs</button>',
