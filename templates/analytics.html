@@ -62,7 +62,7 @@ const svgNS='http://www.w3.org/2000/svg';
 function svgEl(tag,attrs={},text=''){const node=document.createElementNS(svgNS,tag);for(const [key,value] of Object.entries(attrs))node.setAttribute(key,String(value));if(text)node.textContent=text;return node}
 function finishLoading(){document.querySelectorAll('[data-skeleton]').forEach(el=>{el.removeAttribute('data-skeleton');el.setAttribute('aria-busy','false')})}
 function pointTime(row){const value=Date.parse(row.exit_time||row.recorded_at||'');return Number.isFinite(value)?value:null}
-function drawLineChart(svg,points,{valueKey,labelKey,color='var(--accent)',zeroLine=false}={}){
+function drawLineChart(svg,points,{valueKey,labelKey,color='var(--chart-accent)',zeroLine=false}={}){
   svg.replaceChildren();if(!points.length)return false;
   const W=900,H=300,L=82,R=22,T=18,B=42,PW=W-L-R,PH=H-T-B;
   const vals=points.map(p=>Number(p[valueKey]));let min=Math.min(...vals),max=Math.max(...vals);
@@ -102,7 +102,7 @@ function render(data){
   const pending=Number(data.incomplete_trades)||0,review=document.getElementById('analytics-review');review.hidden=pending===0;review.textContent=pending?`${pending} closed trade${pending===1?' needs':'s need'} fee or fill review and are excluded from the charts.`:'';
   const range=document.getElementById('analytics-range').value,filtered=filterTrades(trades);let running=0;const curve=filtered.map(t=>{running+=Number(t.net_pnl);return{...t,cumulative:running}});
   const chartPeriod=range==='all'?'All history':`${range} days`;document.getElementById('chart-period-label').textContent=chartPeriod;
-  const hasClosed=drawLineChart(document.getElementById('closed-chart'),curve,{valueKey:'cumulative',labelKey:'exit_time',color:'var(--accent)',zeroLine:true});document.getElementById('closed-empty').hidden=hasClosed;
+  const hasClosed=drawLineChart(document.getElementById('closed-chart'),curve,{valueKey:'cumulative',labelKey:'exit_time',color:'var(--chart-accent)',zeroLine:true});document.getElementById('closed-empty').hidden=hasClosed;
   const snapshots=(data.snapshots||[]).filter(s=>pointTime(s)!==null);const hasAccount=drawLineChart(document.getElementById('account-chart'),snapshots,{valueKey:'tracked_value',labelKey:'recorded_at',color:'var(--green)'});document.getElementById('account-empty').hidden=hasAccount&&snapshots.length>1;
   if(hasAccount&&snapshots.length===1){document.getElementById('account-empty').hidden=false;document.getElementById('account-empty').textContent='First account snapshot recorded. Another hourly check will begin the growth line.'}
   renderBreakdown('analytics-markets',data.by_market);renderBreakdown('analytics-strategies',data.by_strategy);renderRecent(allTrades);

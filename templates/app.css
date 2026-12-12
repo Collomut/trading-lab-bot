@@ -9,6 +9,8 @@
   --subtle: #626262;
   --accent: #202020;
   --on-accent: #ffffff;
+  --chart-accent: #7b5a36;
+  --on-chart-accent: #ffffff;
   --green: #202020;
   --red: #606060;
   --green-soft: #ebebe8;
@@ -35,6 +37,8 @@
   --subtle: #a5a5a5;
   --accent: #f1f0ed;
   --on-accent: #161616;
+  --chart-accent: #c6a579;
+  --on-chart-accent: #161616;
   --green: #f1f0ed;
   --red: #a5a5a5;
   --green-soft: #2b2b2b;
@@ -120,7 +124,7 @@ body[data-dashboard-role="viewer"] .section-links .link-card[href="/history"] {
 .chart-point { stroke: var(--paper); stroke-width: 2; }
 .analytics-chart-legend { display: flex; justify-content: space-between; gap: 16px; margin-top: 10px; color: var(--muted); font-size: 12px; }
 .analytics-chart-legend span:first-child { display: inline-flex; align-items: center; gap: 8px; }
-.legend-line { display: inline-block; width: 18px; height: 3px; border-radius: 4px; background: var(--accent); }
+.legend-line { display: inline-block; width: 18px; height: 3px; border-radius: 4px; background: var(--chart-accent); }
 .analytics-disclosure { margin: 12px 2px 0; }
 .analytics-breakdowns { margin-top: 18px; }
 .analytics-breakdowns h2 { margin-top: 0; }
@@ -1489,7 +1493,7 @@ footer {
 }
 
 /* Separate live workspace: restrained slate and teal, with execution visibly locked. */
-body[data-live-view] { background:#101010; color:#eeeeee; }
+body[data-live-view] { --chart-accent:#c6a579; background:#101010; color:#eeeeee; }
 body[data-live-view] .live-nav { position:sticky; top:0; z-index:20; background:#171717; border-bottom:1px solid #393939; }
 .live-nav-inner { min-height:68px; max-width:1480px; margin:0 auto; padding:0 26px; display:flex; align-items:center; gap:28px; }
 .live-nav .brand { color:#eeeeee; text-decoration:none; white-space:nowrap; }
@@ -2120,17 +2124,17 @@ body[data-live-view] .live-nav { position:sticky; top:0; z-index:20; background:
 }
 .chart-pill:hover, .ind-pill:hover, .icon-pill:hover,
 .chart-indicators > summary:hover { background: var(--soft); color: var(--ink); }
-.chart-pill.active {
-  border-color: color-mix(in srgb, var(--accent) 30%, transparent) !important;
-  background: color-mix(in srgb, var(--accent) 10%, transparent) !important;
-  color: var(--accent) !important;
+.chart-pill.active,
+.chart-card .ind-pill.active {
+  border-color: color-mix(in srgb, var(--chart-accent) 48%, transparent) !important;
+  background: color-mix(in srgb, var(--chart-accent) 10%, transparent) !important;
+  color: var(--chart-accent) !important;
   font-weight: 650;
 }
-:root[data-theme="dark"] .chart-pill.active { color: var(--accent) !important; }
 .chart-indicators > summary { list-style: none; cursor: pointer; user-select: none; }
 .chart-indicators > summary::-webkit-details-marker { display: none; }
 .chart-indicators > summary::after { content: "⌄"; margin-left: 7px; color: var(--subtle); }
-.chart-indicators[open] > summary { border-color: var(--line); color: var(--ink); }
+.chart-indicators[open] > summary { border-color: var(--chart-accent); color: var(--chart-accent); }
 .chart-indicator-menu {
   gap: 3px;
   padding: 6px;
@@ -2251,7 +2255,7 @@ nav {
 #chart-empty[hidden],#desk-review-link[hidden] { display:none; }
 .trade-chart-foot { display:flex; gap:14px; align-items:center; flex-wrap:wrap; padding-top:10px; color:var(--muted); font-size:12px; }
 .trade-chart-foot span:last-child { margin-left:auto; }
-.chart-legend-up,.chart-legend-down { display:inline-block; width:8px; height:8px; margin-right:5px; border:1px solid var(--green); }
+.chart-legend-up,.chart-legend-down { display:inline-block; width:8px; height:8px; margin-right:5px; border:1px solid var(--chart-accent); }
 .chart-legend-down { background:var(--red); border-color:var(--red); }
 .trade-order-card h2,.trade-activity-card h2 { margin:4px 0 8px; font-size:20px; }
 .trade-facts { display:grid; gap:0; margin:18px 0; border-top:1px solid var(--line); }

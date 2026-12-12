@@ -84,7 +84,7 @@
   <!-- Footer Info & Disclaimers -->
   <div class="chart-foot">
     <span id="chart-range">—</span>
-    <span id="chart-meta">Hollow candles rise · solid candles fall · scroll to zoom · drag to pan</span>
+    <span id="chart-meta">Hollow candles rise · solid candles fall · dashed line marks the latest price</span>
   </div>
   <div id="chart-error" class="help error-text" aria-live="polite"></div>
 </section>
@@ -266,7 +266,7 @@ function render() {
   const color = name => style.getPropertyValue(name).trim();
   const green = color('--green');
   const red = color('--red');
-  const accent = color('--accent');
+  const accent = color('--chart-accent');
 
   const L = 12;
   const R = 76; // Price scale width
@@ -456,14 +456,14 @@ function render() {
     for (let i = 0; i < visLen; i++) {
       const c = visCandles[i];
       const isUp = c.close >= c.open;
-      const color = isUp ? green : red;
+      const candleColor = isUp ? accent : red;
       const cx = x(i);
       const topY = yPrice(Math.max(c.open, c.close));
       const botY = yPrice(Math.min(c.open, c.close));
       const bodyH = Math.max(1.2, botY - topY);
 
       // Center wick
-      ctx.strokeStyle = color;
+      ctx.strokeStyle = candleColor;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(Math.round(cx) + 0.5, Math.round(yPrice(c.high)));
@@ -475,7 +475,7 @@ function render() {
       const top = Math.round(topY);
       const width = Math.round(bodyW);
       const height = Math.round(bodyH);
-      ctx.fillStyle = isUp ? style.getPropertyValue('--paper').trim() : color;
+      ctx.fillStyle = isUp ? color('--paper') : candleColor;
       ctx.fillRect(left, top, width, height);
       if (isUp) ctx.strokeRect(left, top, width, height);
     }
@@ -533,15 +533,13 @@ function render() {
     ctx.textAlign = 'left';
   }
 
-  // 8. Laser Current Price Ray & Right Axis Pill
+  // 8. Latest price guide and label
   const lastCandle = visCandles[visLen - 1];
   const lastClose = lastCandle.close;
   const lastY = yPrice(lastClose);
-  const lastUp = lastCandle.close >= lastCandle.open;
-  const liveColor = lastUp ? green : red;
 
   ctx.setLineDash([4, 4]);
-  ctx.strokeStyle = liveColor;
+  ctx.strokeStyle = accent;
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(x(visLen - 1), Math.round(lastY) + 0.5);
@@ -553,18 +551,18 @@ function render() {
   const badgeW = R - 6;
   const badgeX = W - R + 2;
   const badgeY = lastY - badgeH / 2;
-  ctx.fillStyle = liveColor;
+  ctx.fillStyle = accent;
   roundRect(ctx, badgeX, badgeY, badgeW, badgeH, 3);
   ctx.fill();
 
-  ctx.fillStyle = color('--on-accent');
+  ctx.fillStyle = color('--on-chart-accent');
   ctx.font = '600 10px system-ui, -apple-system, "Segoe UI", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(formatPrice(lastClose), badgeX + badgeW / 2, lastY);
 
   // Radar ping dot on latest candle
-  ctx.fillStyle = liveColor;
+  ctx.fillStyle = accent;
   ctx.beginPath();
   ctx.arc(x(visLen - 1), lastY, 3, 0, Math.PI * 2);
   ctx.fill();

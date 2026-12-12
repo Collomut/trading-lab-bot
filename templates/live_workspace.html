@@ -161,7 +161,7 @@
     ctx.font='11px system-ui,sans-serif';ctx.textAlign='right';ctx.textBaseline='middle';
     for(let i=0;i<5;i++){const value=hi-span*i/4,yy=y(value);ctx.strokeStyle='#393939';ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.fillStyle='#b8b8b8';ctx.fillText(format(value),w-5,yy);}
     shown.forEach((c,i)=>{const x=pad.l+i*slot+slot/2,up=c.close>=c.open,color=up?'#f0f0f0':'#a7a7a7';ctx.strokeStyle=color;ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(x,y(c.high));ctx.lineTo(x,y(c.low));ctx.stroke();const top=y(Math.max(c.open,c.close)),bottom=y(Math.min(c.open,c.close));ctx.fillRect(x-body/2,top,body,Math.max(1,bottom-top));});
-    if(lastPrice>0){const yy=y(lastPrice);ctx.setLineDash([4,3]);ctx.strokeStyle='#cfcfcf';ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.setLineDash([]);}
+    if(lastPrice>0){const yy=y(lastPrice);ctx.setLineDash([4,3]);ctx.strokeStyle=getComputedStyle(document.body).getPropertyValue('--chart-accent').trim();ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.setLineDash([]);}
   }
   async function loadCandles() {
     const symbol=$('live-symbol').value,timeframe=$('live-timeframe').value;if(!symbol)return;
