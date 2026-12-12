@@ -7689,29 +7689,26 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
                 })
 
         store = SnapshotStore()
-        risk = SimpleNamespace(
-            store=store,
-            trade_ledger=Mock(return_value=[
-                {"symbol": "BTC/USDT", "strategy": "trend", "exit_time": "2026-12-01T12:00:00+00:00",
-                 "net_pnl": 12.5, "fee": 1.0, "accounting_complete": True, "order_id": "private-id"},
-                {"symbol": "DOGE/USDT", "strategy": "trend", "exit_time": "2026-12-02T12:00:00+00:00",
-                 "net_pnl": None, "fee": None, "accounting_complete": False},
-                {"symbol": "ETH/USDT", "strategy": "bad", "net_pnl": 4.0, "fee": -1.0,
-                 "accounting_complete": True},
-            ]),
-            get_performance_summary=Mock(return_value={
-                "total_trades": 1, "incomplete_trades": 2, "winners": 1, "losers": 0,
-                "win_rate": 100.0, "total_pnl": 12.5, "total_fees": 1.0,
-                "profit_factor": None,
-            }),
-        )
-        self.dashboard.bot.risk_manager = risk
+        self.dashboard.bot.risk_manager = SimpleNamespace(store=store)
 
         async def cached_status():
             return {
                 "net_worth": 5100.0, "cash_balance": 5000.0, "account_available": True,
                 "paper_environment": "demo",
                 "positions": {"BTC/USDT": {"estimated_net_pnl": 2.25}},
+                "trades": [
+                    {"action": "SELL", "symbol": "BTC/USDT", "strategy": "trend",
+                     "timestamp": "2026-12-01T12:00:00+00:00", "entry_price": 100.0,
+                     "pnl": 12.5, "fee": 1.0, "accounting_complete": True, "order_id": "private-id"},
+                    # Legacy reconciled XRP sell stored without an entry price.
+                    {"action": "SELL", "symbol": "XRP/USDT", "timestamp": "2026-11-14T17:59:41+00:00",
+                     "pnl": "-8.15229541", "fee": 0.98942541, "accounting_complete": True},
+                    {"action": "SELL", "symbol": "DOGE/USDT", "pnl": None, "fee": None,
+                     "accounting_complete": False},
+                    {"action": "SELL", "symbol": "ETH/USDT", "pnl": 4.0, "fee": -1.0,
+                     "accounting_complete": True},
+                    {"action": "BUY", "symbol": "SOL/USDT", "fee": 0.2},
+                ],
             }
 
         with patch.object(self.dashboard, "_get_cached_status", new=cached_status):
@@ -7720,13 +7717,14 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertEqual(response.status, 200)
         payload = json.loads(response.text)
         self.assertEqual(payload["incomplete_trades"], 2)
-        self.assertEqual(payload["summary"]["total_trades"], 1)
-        self.assertEqual(payload["summary"]["total_pnl"], 12.5)
-        self.assertEqual(payload["summary"]["total_fees"], 1.0)
-        self.assertEqual(len(payload["closed_trades"]), 1)
+        self.assertEqual(payload["summary"]["total_trades"], 2)
+        self.assertEqual(payload["summary"]["total_pnl"], 4.35)
+        self.assertEqual(payload["summary"]["total_fees"], 1.99)
+        self.assertEqual(len(payload["closed_trades"]), 2)
         self.assertEqual(payload["closed_trades"][0]["net_pnl"], 12.5)
         self.assertNotIn("order_id", payload["closed_trades"][0])
         self.assertEqual(payload["by_market"]["BTC/USDT"]["net_pnl"], 12.5)
+        self.assertEqual(payload["by_market"]["XRP/USDT"]["net_pnl"], -8.15)
         self.assertEqual(payload["by_strategy"]["trend"]["trades"], 1)
         self.assertEqual(payload["current"]["open_net_pnl_estimate"], 2.25)
         self.assertEqual(len(payload["snapshots"]), 1)

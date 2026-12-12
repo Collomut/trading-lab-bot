@@ -520,6 +520,33 @@ def _paper_navigation(filename, role):
       </div></div></nav>'''
 
 
+def _closed_trade_rows(trades):
+    """Project verified closes from normalized durable trade records."""
+    complete = []
+    incomplete_count = 0
+    for trade in trades:
+        if trade.get("action") != "SELL":
+            continue
+        try:
+            pnl = float(trade.get("pnl"))
+            fee = float(trade.get("fee"))
+            valid = (trade.get("accounting_complete") is not False
+                     and math.isfinite(pnl) and math.isfinite(fee) and fee >= 0)
+        except (TypeError, ValueError, OverflowError):
+            valid = False
+        if not valid:
+            incomplete_count += 1
+            continue
+        complete.append({
+            "symbol": str(trade.get("symbol") or "Unknown")[:32],
+            "strategy": str(trade.get("strategy") or "Unknown")[:64],
+            "exit_time": trade.get("timestamp"),
+            "net_pnl": pnl,
+            "fee": fee,
+        })
+    return complete, incomplete_count
+
+
 class WebDashboard:
     def __init__(self, port: int = None):
         self.port = port or int(os.getenv("PORT", 5000))
@@ -1275,20 +1302,7 @@ class WebDashboard:
 
         # 6. Calculate reconciled performance statistics. Never turn an
         # unvalued-fee or partial-fill close into a zero-fee result.
-        sell_events = [t for t in trades if t.get("action") == "SELL"]
-        def is_reconciled_trade(trade):
-            try:
-                pnl = float(trade.get("pnl"))
-                fee = float(trade.get("fee"))
-                return (
-                    trade.get("accounting_complete") is not False
-                    and math.isfinite(pnl) and math.isfinite(fee) and fee >= 0
-                )
-            except (TypeError, ValueError):
-                return False
-
-        incomplete_sell_events = [t for t in sell_events if not is_reconciled_trade(t)]
-        completed_sells = [t for t in sell_events if t not in incomplete_sell_events]
+        completed_sells, incomplete_count = _closed_trade_rows(trades)
         closed_trade_review_candidates = []
         if (self.config.exchange.paper_trading
                 and self.config.exchange.paper_environment == "demo"
@@ -1297,10 +1311,10 @@ class WebDashboard:
                 closed_trade_review_candidates = self.bot._pending_external_close_accounting()
             except Exception:
                 closed_trade_review_candidates = []
-        realized_pnl = sum(float(t.get("pnl", 0.0)) for t in completed_sells)
-        total_fees = sum(float(t.get("fee") or 0.0) for t in completed_sells)
+        realized_pnl = sum(t["net_pnl"] for t in completed_sells)
+        total_fees = sum(t["fee"] for t in completed_sells)
         total_gain_loss = (
-            None if total_net_worth is None or incomplete_sell_events
+            None if total_net_worth is None or incomplete_count
             else realized_pnl + unrealized_total
         )
         gain_loss_pct = (
@@ -1309,11 +1323,11 @@ class WebDashboard:
             else 0.0
         )
 
-        winners = [t for t in completed_sells if t.get("pnl", 0) > 0]
-        losers = [t for t in completed_sells if t.get("pnl", 0) < 0]
+        winners = [t for t in completed_sells if t["net_pnl"] > 0]
+        losers = [t for t in completed_sells if t["net_pnl"] <= 0]
         accuracy_pct = (len(winners) / len(completed_sells) * 100) if completed_sells else 0.0
-        gross_profit = sum(float(t.get("pnl") or 0.0) for t in winners)
-        gross_loss = -sum(float(t.get("pnl") or 0.0) for t in losers)
+        gross_profit = sum(t["net_pnl"] for t in winners)
+        gross_loss = -sum(t["net_pnl"] for t in losers)
         profit_factor = gross_profit / gross_loss if gross_loss > 0 else None
 
         # Beginner explanation summary
@@ -1358,7 +1372,7 @@ class WebDashboard:
             "gross_profit": round(gross_profit, 2),
             "gross_loss": round(gross_loss, 2),
             "profit_factor": round(profit_factor, 2) if profit_factor is not None else None,
-            "incomplete_trade_accounting": len(incomplete_sell_events),
+            "incomplete_trade_accounting": incomplete_count,
             "positions": positions,
             "positions_count": len(positions),
             "manual_demo_available": bool(
@@ -1586,41 +1600,18 @@ class WebDashboard:
             status = await self._get_cached_status()
             self._record_account_value_snapshot(status)
             risk = self.bot.risk_manager
-            ledger = risk.trade_ledger()
-            complete = []
-            incomplete_count = 0
+            complete, incomplete_count = _closed_trade_rows(status["trades"])
             by_market: dict[str, dict] = {}
             by_strategy: dict[str, dict] = {}
-            for row in ledger:
-                try:
-                    pnl = float(row.get("net_pnl"))
-                    fee = float(row.get("fee"))
-                    valid = (
-                        row.get("accounting_complete") is True
-                        and math.isfinite(pnl)
-                        and math.isfinite(fee)
-                        and fee >= 0
-                    )
-                except (TypeError, ValueError, OverflowError):
-                    valid = False
-                if not valid:
-                    incomplete_count += 1
-                    continue
-                complete.append({
-                    "symbol": str(row.get("symbol") or "Unknown")[:32],
-                    "strategy": str(row.get("strategy") or "Unknown")[:64],
-                    "exit_time": row.get("exit_time"),
-                    "net_pnl": pnl,
-                    "fee": fee,
-                })
+            for row in complete:
                 for bucket, key in (
-                    (by_market, str(row.get("symbol") or "Unknown")[:32]),
-                    (by_strategy, str(row.get("strategy") or "Unknown")[:64]),
+                    (by_market, row["symbol"]),
+                    (by_strategy, row["strategy"]),
                 ):
                     item = bucket.setdefault(key, {"trades": 0, "net_pnl": 0.0, "fees": 0.0})
                     item["trades"] += 1
-                    item["net_pnl"] += pnl
-                    item["fees"] += fee
+                    item["net_pnl"] += row["net_pnl"]
+                    item["fees"] += row["fee"]
 
             def rounded_breakdown(bucket):
                 return {
