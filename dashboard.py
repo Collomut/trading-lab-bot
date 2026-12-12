@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from aiohttp import web
 from aiohttp import ClientError
-from futures_paper_view import read_comparison
+from futures_paper_view import comparison, funding_rebound, read_comparison
 
 from config import BotConfig
 from exchange import AccountAccessError, ExchangeConnector
@@ -504,7 +504,7 @@ def _paper_navigation(filename, role):
     destinations = [("/", "Overview")]
     live = ""
     if role == "operator":
-        destinations += [("/futures-paper", "Futures Paper"), ("/positions", "Positions"),
+        destinations += [("/futures-paper", "Futures Paper"), ("/funding-rebound", "Funding Rebound"), ("/positions", "Positions"),
                          ("/trade-desk", "Trade desk"), ("/history", "Trade history"),
                          ("/analytics", "Analytics")]
         live = '<a class="nav-link workspace-switch" href="/live" data-live-switch>Live workspace</a>'
@@ -603,6 +603,8 @@ class WebDashboard:
         self.app.router.add_get('/experiments', self.handle_experiments)
         self.app.router.add_get('/futures-paper', self.handle_futures_paper)
         self.app.router.add_get('/api/futures-paper', self.handle_futures_paper_api)
+        self.app.router.add_get('/funding-rebound', self.handle_funding_rebound)
+        self.app.router.add_get('/api/funding-rebound', self.handle_funding_rebound_api)
         self.app.router.add_get('/terms', self.handle_terms)
         self.app.router.add_get('/assets/{name}', self.handle_asset)
         self.app.router.add_get('/health/liveness', self.handle_liveness)
@@ -659,9 +661,18 @@ class WebDashboard:
         return await self._serve_page("futures_paper.html", request)
 
     async def handle_futures_paper_api(self, request):
+        return await self._paper_comparison_response(comparison)
+
+    async def handle_funding_rebound(self, request):
+        return await self._serve_page("funding_rebound.html", request)
+
+    async def handle_funding_rebound_api(self, request):
+        return await self._paper_comparison_response(funding_rebound)
+
+    async def _paper_comparison_response(self, view):
         headers = {"Cache-Control": "no-store"}
         try:
-            data = await read_comparison()
+            data = await read_comparison(view)
         except (ClientError, TimeoutError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
             return web.json_response({"error": "Paper comparison unavailable"}, status=503, headers=headers)
         return web.json_response(data, headers=headers)

@@ -7381,7 +7381,8 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             response = _run_immediate_async_handler(dashboard_auth(experiments, endpoint))
             self.assertEqual(response.status, 403)
 
-            for path in ("/analytics", "/api/analytics", "/futures-paper", "/api/futures-paper"):
+            for path in ("/analytics", "/api/analytics", "/futures-paper", "/api/futures-paper",
+                         "/funding-rebound", "/api/funding-rebound"):
                 private_analytics = make_mocked_request(
                     "GET", path, headers={"Cookie": f"dashboard_session={session_id}"}
                 )
@@ -7794,12 +7795,38 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         from dashboard import _paper_navigation
         shared = {"/", "/strategy", "/logs", "/terms", "/logout"}
         private = {"/positions", "/history", "/analytics", "/trade-desk", "/experiments",
-                   "/futures-paper", "/live"}
+                   "/futures-paper", "/funding-rebound", "/live"}
         for role, expected in (("viewer", shared), ("operator", shared | private)):
             nav = _paper_navigation("strategy.html", role)
             self.assertNotIn("<details", nav)
             self.assertEqual(set(re.findall(r'href="([^"]+)"', nav)), expected)
             self.assertIn('aria-current="page" href="/strategy"', nav)
+
+    def test_funding_rebound_shows_booked_and_open_results_separately(self):
+        from futures_paper_view import funding_rebound
+
+        now = datetime(2026, 12, 12, 9, tzinfo=timezone.utc)
+        start = (now - timedelta(hours=2)).isoformat()
+        account = {
+            "start_balance": 10_000, "balance": 10_003, "closed_net": -5, "open_net": 8,
+            "fee_rate": .0025, "open_positions": [
+                {"symbol": "ETH/USDT", "opened": start, "units": 1, "entry_price": 100, "mark_price": 109, "open_net": 8},
+            ],
+            "closed_trades": [
+                {"symbol": "BTC/USDT", "closed": now.isoformat(), "fees": 2.31, "net": -5},
+            ],
+        }
+        data = {"mode": "paper", "state": "ready", "completed_before": now.isoformat(),
+                "research_trials": {"started_at": start, "sample_hours": 2,
+                                    "funding_rebound": {"25": {"account": account, "trades": 1}}}}
+        result = funding_rebound(data, now)
+        self.assertEqual((result["closed_net"], result["open_net"], result["closes"]), (-5, 8, 1))
+        self.assertEqual(result["open_positions"][0]["symbol"], "ETH/USDT")
+        self.assertEqual(result["closed_trades"][0]["fees"], 2.31)
+        self.assertTrue(funding_rebound(data, now + timedelta(hours=2))["delayed"])
+        account["balance"] += 1
+        with self.assertRaisesRegex(ValueError, "do not reconcile"):
+            funding_rebound(data, now)
 
     def test_futures_paper_compares_independent_balances_and_rejects_bad_data(self):
         from futures_paper_view import comparison

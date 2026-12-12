@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Funding Rebound · Trading Lab</title>
+  <link rel="stylesheet" href="/assets/app.css?v=m13">
+  <script src="/assets/app.js?v=m13" defer></script>
+</head>
+<body>
+<!--PAPER_NAV-->
+<main class="container">
+  <header class="page-head"><div><h1>Funding Rebound</h1>
+    <p class="intro">This strategy uses futures funding data to decide when to buy coins in a separate spot paper account.</p></div></header>
+  <div class="overview-metrics spot-metrics">
+    <section class="card metric-card spot-value">
+      <div class="metric-label">Estimated account value</div>
+      <strong class="metric" id="fund-balance">—</strong>
+      <div class="metric-label">Started with <span id="fund-start">—</span></div>
+    </section>
+    <section class="card metric-card">
+      <div class="metric-label">Booked profit or loss after fees</div>
+      <strong class="metric" id="fund-closed-net">—</strong>
+      <div class="metric-label"><span id="fund-count">—</span> closed trades</div>
+    </section>
+    <section class="card metric-card">
+      <div class="metric-label">Estimated profit or loss on open positions</div>
+      <strong class="metric" id="fund-open-net">—</strong>
+      <div class="metric-label">Includes the estimated cost to sell</div>
+    </section>
+  </div>
+  <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
+  <section class="card analytics-section">
+    <h2>Open positions</h2>
+    <p id="fund-open-message" class="help">Waiting for paper account data.</p>
+    <div class="analytics-table-wrap" id="fund-open-table" hidden>
+      <table><thead><tr><th scope="col">Market</th><th scope="col">Opened in Kigali</th><th scope="col">Units</th>
+        <th scope="col">Buy price (USDT)</th><th scope="col">Latest price (USDT)</th><th scope="col">Estimated net (USDT)</th></tr></thead>
+        <tbody id="fund-open-rows"></tbody></table>
+    </div>
+  </section>
+  <section class="card analytics-section">
+    <h2>Closed trades</h2>
+    <p id="fund-closed-message" class="help">Waiting for paper account data.</p>
+    <div class="analytics-table-wrap" id="fund-closed-table" hidden>
+      <table><thead><tr><th scope="col">Market</th><th scope="col">Closed in Kigali</th>
+        <th scope="col">Buy and sell fees (USDT)</th><th scope="col">Net after fees (USDT)</th></tr></thead>
+        <tbody id="fund-closed-rows"></tbody></table>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const put = (id, text) => { $(id).textContent = text; };
+const money = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const signed = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero'});
+const precise = new Intl.NumberFormat('en-US', {maximumFractionDigits: 8});
+const kigali = new Intl.DateTimeFormat('en-GB', {timeZone: 'Africa/Kigali', dateStyle: 'medium', timeStyle: 'short'});
+const localTime = stamp => kigali.format(new Date(stamp));
+function showRows(book, rows, message) {
+  const elements = rows.map(([market, ...values]) => {
+    const row = document.createElement('tr');
+    const name = document.createElement('th');
+    name.scope = 'row';
+    name.textContent = market;
+    row.append(name);
+    for (const value of values) {
+      const cell = document.createElement('td');
+      cell.textContent = value;
+      row.append(cell);
+    }
+    return row;
+  });
+  $(`fund-${book}-rows`).replaceChildren(...elements);
+  $(`fund-${book}-table`).hidden = rows.length === 0;
+  const caption = $(`fund-${book}-message`);
+  caption.textContent = message;
+  caption.hidden = !message;
+}
+async function refresh() {
+  try {
+    const response = await fetch('/api/funding-rebound', {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+    if (!response.ok) throw new Error('Paper statement unavailable');
+    const data = await response.json();
+    const positions = data.open_positions.map(p => [p.symbol, localTime(p.opened), precise.format(p.units),
+      precise.format(p.entry_price), precise.format(p.mark_price), signed.format(p.open_net)]);
+    const trades = data.closed_trades.map(t => [t.symbol, localTime(t.closed), money.format(t.fees), signed.format(t.net)]);
+    put('fund-start', money.format(data.start_balance) + ' USDT');
+    put('fund-balance', money.format(data.balance) + ' USDT');
+    put('fund-open-net', signed.format(data.open_net) + ' USDT');
+    put('fund-closed-net', signed.format(data.closed_net) + ' USDT');
+    put('fund-count', data.closes);
+    const note = data.delayed ? 'Data delayed. Last completed hour ends ' : 'Completed through ';
+    put('fund-period', note + localTime(data.end) + ' Kigali · ' +
+      precise.format(data.fee_rate * 100) + '% modeled fee per buy or sell');
+    showRows('open', positions, positions.length ? '' : 'No open paper positions.');
+    showRows('closed', trades, trades.length === 0 ? 'No paper trades have closed yet.' :
+      data.closes > trades.length ? 'Showing the latest ' + trades.length + ' closes.' : '');
+  } catch {
+    for (const id of ['start', 'balance', 'open-net', 'closed-net', 'count']) put('fund-' + id, '—');
+    put('fund-period', 'Funding Rebound data is unavailable. This page will try again automatically.');
+    showRows('open', [], 'Open positions unavailable.');
+    showRows('closed', [], 'Closed trades unavailable.');
+  }
+}
+refresh();
+setInterval(refresh, 60000);
+</script>
+</body>
+</html>
