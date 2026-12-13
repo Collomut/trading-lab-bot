@@ -7867,6 +7867,33 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid matched"):
             funding_matched(status, now)
 
+    def test_funding_history_and_trade_quality_use_the_same_window(self):
+        from futures_paper_view import funding_matched
+
+        end = datetime(2026, 12, 14, 3, tzinfo=timezone.utc)
+        start = end-timedelta(hours=1)
+        book = {"equity":10002., "closed":1, "open_count":0, "closed_net":2., "open_net":0.,
+                "drawdown_pct":.1, "worst_closed_loss":0., "open_positions":[],
+                "closed_trades":[{"symbol":"ADA/USDT","closed":end.isoformat(),"fees":1.,"net":2.}],
+                "wins":1, "losses":0, "gross_wins":2., "gross_losses":0., "closed_costs":1.}
+        first, last = (int(t.timestamp()*1000) for t in (start,end))
+        points = [[first,10000.,0.,10000.,0.],[last,10002.,0.,10002.,0.]]
+        standard = {"strategy":book,"reference":book,"history":points}
+        status = {"mode":"paper","state":"ready","completed_before":end.isoformat(),
+                  "funding_cooldown":{"state":"ready","started_at":start.isoformat(),
+                  "sample_hours":1,"fee_rate":.0025,"standard":standard,"stress":standard}}
+        view = funding_matched(status,end)
+        self.assertEqual(view["history"],points)
+        self.assertEqual(view["half_size"]["win_rate_pct"],100.)
+        self.assertEqual(view["half_size"]["average_trade"],2.)
+        self.assertEqual(view["scenarios"]["stress"]["original"]["closed_net"],2.)
+        standard["history"] = [*points,[last,10002.,0.,10002.,0.]]
+        with self.assertRaisesRegex(ValueError,"Invalid paper history point"):
+            funding_matched(status,end)
+        standard["history"] = [points[0],[last,9999.,0.,10002.,0.]]
+        with self.assertRaisesRegex(ValueError,"do not reconcile"):
+            funding_matched(status,end)
+
     def test_futures_paper_compares_independent_balances_and_rejects_bad_data(self):
         from futures_paper_view import comparison
         stamp = datetime(2026, 12, 10, 20, tzinfo=timezone.utc)

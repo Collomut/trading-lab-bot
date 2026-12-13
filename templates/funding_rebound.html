@@ -6,29 +6,102 @@
   <title>Funding Rebound · Trading Lab</title>
   <link rel="stylesheet" href="/assets/app.css?v=m13">
   <script src="/assets/app.js?v=m13" defer></script>
+  <style>
+    .funding-kpis { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; margin:18px 0; }
+    .funding-kpi { padding:16px 18px; }
+    .funding-kpi h2 { margin:0 0 6px; font-size:13px; font-weight:600; color:var(--muted); }
+    .funding-kpi strong { display:block; font-size:clamp(1.25rem, 2.5vw, 1.85rem); font-variant-numeric:tabular-nums; }
+    .funding-kpi p { margin:4px 0 0; }
+    .funding-kpi:first-child { border-top:3px solid var(--chart-accent); }
+    .funding-controls { display:flex; flex-wrap:wrap; gap:8px; }
+    .funding-controls button { padding:6px 11px; border:1px solid var(--line); border-radius:8px;
+      background:var(--paper); color:var(--muted); font:inherit; font-size:13px; cursor:pointer; }
+    .funding-controls button[aria-pressed="true"] { background:var(--accent); color:var(--on-accent); border-color:var(--accent); }
+    .funding-controls button:focus-visible, #fund-chart:focus-visible { outline:2px solid var(--chart-accent); outline-offset:3px; }
+    .funding-legend { display:flex; flex-wrap:wrap; gap:16px; color:var(--muted); font-size:13px; margin:0 0 10px; }
+    .funding-legend span { display:inline-flex; align-items:center; gap:7px; }
+    .funding-legend i { width:18px; border-top:3px solid var(--chart-accent); }
+    .funding-legend span:last-child i { border-top:2px dashed var(--series-secondary); }
+    #fund-chart { display:block; width:100%; height:260px; }
+    .funding-readout { min-height:1.6em; margin:8px 0 0; font-variant-numeric:tabular-nums; }
+    .funding-analysis-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); gap:16px; }
+    .funding-analysis-grid > .card { min-width:0; margin:0; }
+    .funding-analysis-grid td { font-variant-numeric:tabular-nums; }
+    .funding-ahead { color:var(--chart-accent); font-weight:700; }
+    .funding-scenario td span { display:block; }
+    .funding-scenario td small { display:block; color:var(--muted); margin-top:2px; white-space:nowrap; }
+    @media (max-width:760px) {
+      .funding-analysis-grid { grid-template-columns:1fr; }
+      .funding-kpis { gap:8px; }
+      .funding-kpi { padding:10px; }
+    }
+    @media (max-width:460px) {
+      .funding-kpis { grid-template-columns:1fr; }
+      .funding-kpi { display:grid; grid-template-columns:1fr auto; align-items:baseline; column-gap:10px; }
+      .funding-kpi h2 { margin:0; }
+      .funding-kpi p { grid-column:1 / -1; }
+      #fund-chart { height:220px; }
+    }
+  </style>
 </head>
 <body>
 <!--PAPER_NAV-->
 <main class="container">
   <header class="page-head"><div><h1>Funding Rebound</h1>
     <p class="intro">Two spot paper accounts compare the half-size rule with the original Funding Rebound over the same hours.</p></div></header>
-  <section class="card analytics-section" aria-labelledby="fund-summary">
-    <h2 id="fund-summary">Paper comparison</h2>
-    <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
-    <div class="analytics-table-wrap">
-      <table><thead><tr><th scope="col">Measure</th>
-        <th scope="col">Half-size <span class="help">· Lead</span></th><th scope="col">Original</th></tr></thead>
-        <tbody>
-        <tr><th scope="row">Booked profit after fees</th><td id="half-closed-net">—</td><td id="original-closed-net">—</td></tr>
-        <tr><th scope="row">Closed trades</th><td id="half-count">—</td><td id="original-count">—</td></tr>
-        <tr><th scope="row">Estimated account value</th><td id="half-balance">—</td><td id="original-balance">—</td></tr>
-        <tr><th scope="row">Estimated profit on open positions</th><td id="half-open-net">—</td><td id="original-open-net">—</td></tr>
-        <tr><th scope="row">Largest drop from peak</th><td id="half-drawdown">—</td><td id="original-drawdown">—</td></tr>
-        <tr><th scope="row">Worst closed trade loss</th><td id="half-worst">—</td><td id="original-worst">—</td></tr>
-        </tbody>
-      </table>
-    </div>
+  <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
+  <section class="funding-kpis" aria-label="Matched paper results">
+    <div class="card funding-kpi"><h2>Booked net after fees · Half-size</h2><strong id="half-closed-net">—</strong>
+      <p class="help">Original <span id="original-closed-net">—</span></p></div>
+    <div class="card funding-kpi"><h2>Largest drop from peak · Half-size</h2><strong id="half-drawdown">—</strong>
+      <p class="help">Original <span id="original-drawdown">—</span></p></div>
+    <div class="card funding-kpi"><h2>Closed trades · Half-size</h2><strong id="half-count">—</strong>
+      <p class="help">Original <span id="original-count">—</span></p></div>
   </section>
+  <section class="card analytics-section" aria-labelledby="fund-chart-title">
+    <div class="analytics-heading">
+      <div><h2 id="fund-chart-title">Paper account performance</h2>
+        <p class="help" id="fund-chart-note">Account value includes estimated proceeds after selling open positions.</p></div>
+      <div class="funding-controls" role="group" aria-label="Chart measure">
+        <button type="button" data-funding-chart="value" aria-pressed="true">Account value</button>
+        <button type="button" data-funding-chart="drawdown" aria-pressed="false">Drawdown</button>
+      </div>
+    </div>
+    <div class="funding-legend"><span><i aria-hidden="true"></i>Half-size · Lead</span><span><i aria-hidden="true"></i>Original</span></div>
+    <div class="analytics-chart">
+      <canvas id="fund-chart" tabindex="0" aria-label="Half-size and original performance over the same hours"
+              aria-describedby="fund-chart-readout" hidden></canvas>
+      <p id="fund-chart-empty" class="analytics-empty">Waiting for the first completed paper hour.</p>
+    </div>
+    <p id="fund-chart-readout" class="funding-readout help"></p>
+  </section>
+  <div class="funding-analysis-grid">
+    <section class="card analytics-section" aria-labelledby="fund-trade-quality">
+      <h2 id="fund-trade-quality">Trade quality</h2>
+      <p class="help" id="fund-strength-note">The comparison will show strengths as trades close.</p>
+      <div class="analytics-table-wrap">
+        <table><thead><tr><th scope="col">Measure</th><th scope="col">Half-size</th><th scope="col">Original</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">Average after fees per trade</th><td id="half-average">—</td><td id="original-average">—</td></tr>
+          <tr><th scope="row">Winning trades</th><td id="half-win">—</td><td id="original-win">—</td></tr>
+          <tr><th scope="row">Profit factor</th><td id="half-factor">—</td><td id="original-factor">—</td></tr>
+          <tr><th scope="row">Worst closed trade loss</th><td id="half-worst">—</td><td id="original-worst">—</td></tr>
+          <tr><th scope="row">Costs paid on closed trades</th><td id="half-costs">—</td><td id="original-costs">—</td></tr>
+          <tr><th scope="row">Estimated net on open positions</th><td id="half-open-net">—</td><td id="original-open-net">—</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <section class="card analytics-section" aria-labelledby="fund-scenario-title">
+      <h2 id="fund-scenario-title">Execution stress</h2>
+      <p class="help">Each cell shows booked net after costs and the largest account drop.</p>
+      <div class="analytics-table-wrap funding-scenario">
+        <table><thead><tr><th scope="col">Scenario</th><th scope="col">Half-size</th><th scope="col">Original</th></tr></thead>
+          <tbody id="fund-scenarios"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
   <section class="card analytics-section">
     <h2>Open paper positions</h2>
     <p id="fund-open-message" class="help">Waiting for paper account data.</p>
@@ -71,13 +144,222 @@ const money = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumF
 const signed = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero'});
 const precise = new Intl.NumberFormat('en-US', {maximumFractionDigits: 8});
 const kigali = new Intl.DateTimeFormat('en-GB', {timeZone: 'Africa/Kigali', dateStyle: 'medium', timeStyle: 'short'});
+const chartDate = new Intl.DateTimeFormat('en-GB', {timeZone: 'Africa/Kigali', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'});
 const localTime = stamp => kigali.format(new Date(stamp));
 const amount = num => money.format(num) + ' USDT';
 const booked = num => signed.format(num) + ' USDT';
+const percent = num => money.format(num) + '%';
+const known = (value, format) => value == null ? '—' : format(value);
 const positionRow = (p, label = []) => [p.symbol, ...label, localTime(p.opened), precise.format(p.units),
   precise.format(p.entry_price), precise.format(p.mark_price), signed.format(p.open_net)];
 const tradeRow = (t, label = []) => [t.symbol, ...label, localTime(t.closed), money.format(t.fees), signed.format(t.net)];
-const metrics = ['closed-net','count','balance','open-net','drawdown','worst'];
+const metrics = {
+  'closed-net': book => booked(book.closed_net),
+  count: book => book.closes,
+  'open-net': book => booked(book.open_net),
+  drawdown: book => percent(book.drawdown_pct),
+  worst: book => book.closes ? amount(book.worst_closed_loss) : '—',
+  average: book => known(book.average_trade, booked),
+  win: book => known(book.win_rate_pct, percent),
+  factor: book => book.wins && book.losses === 0 ? 'No losing closes' : known(book.profit_factor, value => money.format(value) + '×'),
+  costs: book => known(book.closed_costs, amount)
+};
+const scenarios = [
+  ['standard', 'Standard'],
+  ['stress', 'Higher costs and 1-hour delay'],
+  ['delayed', 'Worse fills and 2-hour delay'],
+  ['severe', 'Severe costs and 3-hour delay']
+];
+const canvas = $('fund-chart');
+let chartMode = 'value';
+let history = [];
+let selected = null;
+let plotBounds = null;
+
+function drawHistory() {
+  const hasHistory = history.length > 1;
+  canvas.hidden = !hasHistory;
+  $('fund-chart-empty').hidden = hasHistory;
+  if (!hasHistory) {
+    plotBounds = null;
+    put('fund-chart-readout', '');
+    return;
+  }
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const context = canvas.getContext('2d');
+  if (!width || !height || !context) return;
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(width * pixelRatio);
+  canvas.height = Math.round(height * pixelRatio);
+  context.scale(pixelRatio, pixelRatio);
+  const colors = getComputedStyle(canvas);
+  const drop = chartMode === 'drawdown';
+  const columns = drop ? [2,4] : [1,3];
+  const values = history.flatMap(point => columns.map(column => point[column]));
+  const min = drop ? 0 : Math.min(...values);
+  const max = Math.max(...values);
+  const padding = Math.max((max-min) * .1, drop ? .02 : 1);
+  const lower = drop ? 0 : min-padding;
+  const upper = max+padding;
+  const left = width < 460 ? 62 : 76;
+  const top = 18;
+  const right = width-16;
+  const bottom = height-32;
+  const first = history[0][0];
+  const span = history.at(-1)[0]-first;
+  const x = stamp => left + (stamp-first)/span*(right-left);
+  const y = value => {
+    const fraction = (value-lower)/(upper-lower);
+    return top + (drop ? fraction : 1-fraction)*(bottom-top);
+  };
+  plotBounds = {left, right, first, span};
+  context.font = '12px system-ui';
+  context.textAlign = 'right';
+  context.textBaseline = 'middle';
+  for (let tick = 0; tick <= 4; tick += 1) {
+    const value = lower + (upper-lower)*tick/4;
+    const line = y(value);
+    context.strokeStyle = colors.getPropertyValue('--line');
+    context.beginPath();
+    context.moveTo(left, line);
+    context.lineTo(right, line);
+    context.stroke();
+    context.fillStyle = colors.getPropertyValue('--muted');
+    context.fillText(drop ? percent(value) : money.format(value), left-8, line);
+  }
+  context.textBaseline = 'alphabetic';
+  const stamps = width >= 540 ? [first, first+span/2, first+span] : [first, first+span];
+  for (const stamp of stamps) {
+    context.textAlign = stamp === first ? 'left' : stamp === first+span ? 'right' : 'center';
+    context.fillText(chartDate.format(stamp), x(stamp), height-10);
+  }
+  const series = [
+    {column:columns[0], color:colors.getPropertyValue('--chart-accent'), dash:[]},
+    {column:columns[1], color:colors.getPropertyValue('--series-secondary'), dash:[5,5]}
+  ];
+  for (const line of series) {
+    context.strokeStyle = line.color;
+    context.lineWidth = 2.5;
+    context.setLineDash(line.dash);
+    context.beginPath();
+    history.forEach((point, index) => {
+      const next = [x(point[0]), y(point[line.column])];
+      if (index === 0) context.moveTo(...next);
+      else context.lineTo(...next);
+    });
+    context.stroke();
+  }
+  context.setLineDash([]);
+  const current = history[selected ?? history.length-1];
+  if (selected !== null) {
+    const position = x(current[0]);
+    context.strokeStyle = colors.getPropertyValue('--muted');
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(position, top);
+    context.lineTo(position, bottom);
+    context.stroke();
+    for (const line of series) {
+      context.fillStyle = line.color;
+      context.beginPath();
+      context.arc(position, y(current[line.column]), 3, 0, Math.PI*2);
+      context.fill();
+    }
+  }
+  const format = drop ? percent : amount;
+  put('fund-chart-readout', localTime(current[0]) + ' Kigali · Half-size ' + format(current[columns[0]]) +
+    ' · Original ' + format(current[columns[1]]));
+}
+
+function moveSelection(index) {
+  selected = Math.max(0, Math.min(history.length-1, index));
+  drawHistory();
+}
+canvas.addEventListener('pointermove', event => {
+  if (!plotBounds) return;
+  const {left,right,first,span} = plotBounds;
+  const plotX = event.clientX - canvas.getBoundingClientRect().left;
+  const at = first + (plotX-left)/(right-left)*span;
+  let nearest = 0;
+  for (let i=1; i<history.length; i+=1) {
+    if (Math.abs(history[i][0]-at) < Math.abs(history[nearest][0]-at)) nearest = i;
+  }
+  if (nearest !== selected) moveSelection(nearest);
+});
+canvas.addEventListener('pointerleave', () => { selected = null; drawHistory(); });
+canvas.addEventListener('keydown', event => {
+  if (!history.length || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+  event.preventDefault();
+  const index = selected ?? history.length-1;
+  moveSelection(event.key === 'Home' ? 0 : event.key === 'End' ? history.length-1 :
+    index + (event.key === 'ArrowLeft' ? -1 : 1));
+});
+const chartButtons = [...document.querySelectorAll('[data-funding-chart]')];
+for (const button of chartButtons) {
+  button.addEventListener('click', () => {
+    chartMode = button.dataset.fundingChart;
+    chartButtons.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+    put('fund-chart-note', chartMode === 'value' ? 'Account value includes estimated proceeds after selling open positions.' :
+      'Decline from each account’s running peak at the end of the hour.');
+    drawHistory();
+  });
+}
+new ResizeObserver(drawHistory).observe($('fund-chart').parentElement);
+new MutationObserver(drawHistory).observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
+
+function showScenarios(data) {
+  const rows = scenarios.map(([id,name]) => {
+    const row = document.createElement('tr');
+    const title = document.createElement('th');
+    title.scope = 'row';
+    title.textContent = name;
+    row.append(title);
+    for (const key of ['half_size','original']) {
+      const cell = document.createElement('td');
+      const net = document.createElement('span');
+      const risk = document.createElement('small');
+      const values = data?.[id]?.[key];
+      net.textContent = values ? booked(values.closed_net) : '—';
+      risk.textContent = values ? percent(values.drawdown_pct) + ' drop' : '';
+      cell.append(net,risk);
+      row.append(cell);
+    }
+    return row;
+  });
+  $('fund-scenarios').replaceChildren(...rows);
+}
+
+function showStrengths(matched) {
+  const half = matched?.half_size;
+  const original = matched?.original;
+  for (const key of Object.keys(metrics)) {
+    $('half-'+key).classList.remove('funding-ahead');
+    $('original-'+key).classList.remove('funding-ahead');
+  }
+  if (!half?.closes || !original?.closes) {
+    put('fund-strength-note', 'Waiting for closed trades in both accounts before comparing trade quality.');
+    return;
+  }
+  const comparisons = [
+    ['closed-net','closed_net',1,'booked profit'],
+    ['average','average_trade',1,'average result per trade'],
+    ['drawdown','drawdown_pct',-1,'smaller drawdown'],
+    ['worst','worst_closed_loss',-1,'smaller worst loss']
+  ];
+  const leads = {half:[], original:[]};
+  for (const [id,key,direction,label] of comparisons) {
+    if (half[key] == null || original[key] == null) continue;
+    const delta = direction*(half[key]-original[key]);
+    if (Math.abs(delta) < .005) continue;
+    const lead = delta > 0 ? 'half' : 'original';
+    $(lead+'-'+id).classList.add('funding-ahead');
+    leads[lead].push(label);
+  }
+  const summary = [['half','Half-size'],['original','Original']].flatMap(([key,label]) =>
+    leads[key].length ? [label + ' leads on ' + new Intl.ListFormat('en').format(leads[key]) + '.'] : []);
+  put('fund-strength-note', summary.length ? summary.join(' ') : 'The measured results are tied so far.');
+}
 function showRows(book, rows, message) {
   const elements = rows.map(([market, ...values]) => {
     const row = document.createElement('tr');
@@ -99,13 +381,17 @@ function showRows(book, rows, message) {
   caption.hidden = !message;
 }
 function showAccount(id, book) {
-  const values = book ? [booked(book.closed_net), book.closes, amount(book.balance), booked(book.open_net),
-    money.format(book.drawdown_pct) + '%', amount(book.worst_closed_loss)] : metrics.map(() => '—');
-  metrics.forEach((metric, index) => put(id + '-' + metric, values[index]));
+  for (const [key, format] of Object.entries(metrics)) put(id+'-'+key, book ? format(book) : '—');
 }
 function showMatched(matched) {
   showAccount('half', matched?.half_size);
   showAccount('original', matched?.original);
+  showScenarios(matched?.scenarios);
+  showStrengths(matched);
+  history = matched?.history ?? [];
+  selected = null;
+  put('fund-chart-empty', matched ? 'Waiting for the first completed paper hour.' : 'Paper chart unavailable.');
+  drawHistory();
   if (!matched) {
     put('fund-period', 'The matched paper comparison is unavailable.');
     showRows('open', [], 'Open positions unavailable.');

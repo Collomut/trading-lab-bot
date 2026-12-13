@@ -77,6 +77,51 @@ def funding_statement(account, closes):
             "open_positions": open_positions, "closed_trades": closed_trades}
 
 
+def funding_metrics(summary):
+    closes = summary["closed"]
+    net = number(summary["closed_net"])
+    drawdown = number(summary["drawdown_pct"])
+    worst = number(summary["worst_closed_loss"])
+    if type(closes) is not int or closes < 0 or not 0 <= drawdown <= 100 or worst < 0:
+        raise ValueError("Invalid funding metrics")
+    metrics = {"closes": closes, "closed_net": net, "drawdown_pct": drawdown, "worst_closed_loss": worst}
+    if "wins" not in summary:
+        return metrics
+    wins, losses = summary["wins"], summary["losses"]
+    gross_wins, gross_losses = number(summary["gross_wins"]), number(summary["gross_losses"])
+    fees = number(summary["closed_costs"]) if "closed_costs" in summary else None
+    if (type(wins) is not int or type(losses) is not int or min(wins, losses) < 0 or wins+losses > closes
+            or min(gross_wins, gross_losses) < 0 or (fees is not None and fees < 0)
+            or not math.isclose(gross_wins-gross_losses, net, abs_tol=1e-6)):
+        raise ValueError("Funding trade metrics do not reconcile")
+    return {**metrics, "wins": wins, "losses": losses, "gross_wins": gross_wins, "gross_losses": gross_losses,
+            "closed_costs": fees, "win_rate_pct": 100*wins/closes if closes else None,
+            "average_trade": net/closes if closes else None,
+            "profit_factor": gross_wins/gross_losses if gross_losses else None}
+
+
+def matched_history(raw, start, end, pair):
+    if not isinstance(raw, list) or len(raw) > 720:
+        raise ValueError("Invalid matched paper history")
+    first, last = (int(t.timestamp()*1000) for t in (start, end))
+    previous = first-1
+    for point in raw:
+        if not isinstance(point, list) or len(point) != 5:
+            raise ValueError("Invalid paper history point")
+        stamp, half_value, half_drop, original_value, original_drop = point
+        if (type(stamp) is not int or not first <= stamp <= last or stamp <= previous
+                or min(number(half_value), number(original_value)) < 0
+                or not 0 <= number(half_drop) <= 100 or not 0 <= number(original_drop) <= 100):
+            raise ValueError("Invalid paper history point")
+        previous = stamp
+    if raw and (raw[0] != [first,PAPER_START_USDT,0,PAPER_START_USDT,0]
+                or (raw[-1][0] == last and
+                    (not math.isclose(raw[-1][1], pair["half_size"]["balance"], abs_tol=1e-6)
+                     or not math.isclose(raw[-1][3], pair["original"]["balance"], abs_tol=1e-6)))):
+        raise ValueError("Matched paper chart and balances do not reconcile")
+    return raw
+
+
 def funding_matched(status, now):
     book = status.get("funding_cooldown")
     if book is None or "sample_hours" not in book:
@@ -97,8 +142,8 @@ def funding_matched(status, now):
         summary = book["standard"][key]
         stats = funding_statement({**summary, "start_balance": PAPER_START_USDT,
                                    "balance": summary["equity"], "fee_rate": fee}, summary["closed"])
-        drawdown = number(summary["drawdown_pct"])
-        worst = number(summary["worst_closed_loss"])
+        metrics = funding_metrics(summary)
+        drawdown, worst = metrics["drawdown_pct"], metrics["worst_closed_loss"]
         visible_worst = max((max(0., -t["net"]) for t in stats["closed_trades"]), default=0.)
         if (not 0 <= drawdown <= 100 or worst < 0
                 or worst < visible_worst
@@ -111,8 +156,16 @@ def funding_matched(status, now):
                        for p in stats["open_positions"])
                 or (pending and (stats["closes"] or stats["open_positions"] or drawdown or worst))):
             raise ValueError("Invalid matched Funding Rebound figures")
-        pair[role] = {**stats, "drawdown_pct": drawdown, "worst_closed_loss": worst}
-    return {**window, **pair, "state": state, "sample_hours": book["sample_hours"], "fee_rate": fee}
+        pair[role] = {**stats, **metrics}
+    history = matched_history(book["standard"].get("history", []), start, end, pair)
+    scenarios = {"standard": {k: funding_metrics(book["standard"][v])
+                              for k,v in (("half_size","strategy"),("original","reference"))}}
+    for name in ("stress", "delayed", "severe"):
+        if name in book:
+            scenarios[name] = {"half_size": funding_metrics(book[name]["strategy"]),
+                               "original": funding_metrics(book[name]["reference"])}
+    return {**window, **pair, "state": state, "sample_hours": book["sample_hours"], "fee_rate": fee,
+            "history": history, "scenarios": scenarios}
 
 
 def funding_rebound(status, now):
