@@ -11,43 +11,58 @@
 <!--PAPER_NAV-->
 <main class="container">
   <header class="page-head"><div><h1>Funding Rebound</h1>
-    <p class="intro">This strategy uses futures funding data to decide when to buy coins in a separate spot paper account.</p></div></header>
-  <div class="overview-metrics spot-metrics">
-    <section class="card metric-card spot-value">
-      <div class="metric-label">Estimated account value</div>
-      <strong class="metric" id="fund-balance">—</strong>
-      <div class="metric-label">Started with <span id="fund-start">—</span></div>
-    </section>
-    <section class="card metric-card">
-      <div class="metric-label">Booked profit or loss after fees</div>
-      <strong class="metric" id="fund-closed-net">—</strong>
-      <div class="metric-label"><span id="fund-count">—</span> closed trades</div>
-    </section>
-    <section class="card metric-card">
-      <div class="metric-label">Estimated profit or loss on open positions</div>
-      <strong class="metric" id="fund-open-net">—</strong>
-      <div class="metric-label">Includes the estimated cost to sell</div>
-    </section>
-  </div>
-  <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
+    <p class="intro">Two spot paper accounts compare the half-size rule with the original Funding Rebound over the same hours.</p></div></header>
+  <section class="card analytics-section" aria-labelledby="fund-summary">
+    <h2 id="fund-summary">Paper comparison</h2>
+    <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
+    <div class="analytics-table-wrap">
+      <table><thead><tr><th scope="col">Measure</th>
+        <th scope="col">Half-size <span class="help">· Lead</span></th><th scope="col">Original</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">Booked profit after fees</th><td id="half-closed-net">—</td><td id="original-closed-net">—</td></tr>
+        <tr><th scope="row">Closed trades</th><td id="half-count">—</td><td id="original-count">—</td></tr>
+        <tr><th scope="row">Estimated account value</th><td id="half-balance">—</td><td id="original-balance">—</td></tr>
+        <tr><th scope="row">Estimated profit on open positions</th><td id="half-open-net">—</td><td id="original-open-net">—</td></tr>
+        <tr><th scope="row">Largest drop from peak</th><td id="half-drawdown">—</td><td id="original-drawdown">—</td></tr>
+        <tr><th scope="row">Worst closed trade loss</th><td id="half-worst">—</td><td id="original-worst">—</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
   <section class="card analytics-section">
-    <h2>Open positions</h2>
+    <h2>Open paper positions</h2>
     <p id="fund-open-message" class="help">Waiting for paper account data.</p>
     <div class="analytics-table-wrap" id="fund-open-table" hidden>
-      <table><thead><tr><th scope="col">Market</th><th scope="col">Opened in Kigali</th><th scope="col">Units</th>
+      <table><thead><tr><th scope="col">Market</th><th scope="col">Account</th><th scope="col">Opened in Kigali</th><th scope="col">Units</th>
         <th scope="col">Buy price (USDT)</th><th scope="col">Latest price (USDT)</th><th scope="col">Estimated net (USDT)</th></tr></thead>
         <tbody id="fund-open-rows"></tbody></table>
     </div>
   </section>
   <section class="card analytics-section">
-    <h2>Closed trades</h2>
+    <h2>Closed paper trades</h2>
     <p id="fund-closed-message" class="help">Waiting for paper account data.</p>
     <div class="analytics-table-wrap" id="fund-closed-table" hidden>
-      <table><thead><tr><th scope="col">Market</th><th scope="col">Closed in Kigali</th>
+      <table><thead><tr><th scope="col">Market</th><th scope="col">Account</th><th scope="col">Closed in Kigali</th>
         <th scope="col">Buy and sell fees (USDT)</th><th scope="col">Net after fees (USDT)</th></tr></thead>
         <tbody id="fund-closed-rows"></tbody></table>
     </div>
   </section>
+  <details class="card analytics-section">
+    <summary>Original paper account history</summary>
+    <p class="help" id="fund-history-period">Reading the original account…</p>
+    <p class="help" id="fund-history-open-message"></p>
+    <div class="analytics-table-wrap" id="fund-history-open-table" hidden>
+      <table><thead><tr><th scope="col">Market</th><th scope="col">Opened in Kigali</th><th scope="col">Units</th>
+        <th scope="col">Buy price (USDT)</th><th scope="col">Latest price (USDT)</th><th scope="col">Estimated net (USDT)</th></tr></thead>
+        <tbody id="fund-history-open-rows"></tbody></table>
+    </div>
+    <p class="help" id="fund-history-closed-message"></p>
+    <div class="analytics-table-wrap" id="fund-history-closed-table" hidden>
+      <table><thead><tr><th scope="col">Market</th><th scope="col">Closed in Kigali</th>
+        <th scope="col">Buy and sell fees (USDT)</th><th scope="col">Net after fees (USDT)</th></tr></thead>
+        <tbody id="fund-history-closed-rows"></tbody></table>
+    </div>
+  </details>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -57,6 +72,12 @@ const signed = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximum
 const precise = new Intl.NumberFormat('en-US', {maximumFractionDigits: 8});
 const kigali = new Intl.DateTimeFormat('en-GB', {timeZone: 'Africa/Kigali', dateStyle: 'medium', timeStyle: 'short'});
 const localTime = stamp => kigali.format(new Date(stamp));
+const amount = num => money.format(num) + ' USDT';
+const booked = num => signed.format(num) + ' USDT';
+const positionRow = (p, label = []) => [p.symbol, ...label, localTime(p.opened), precise.format(p.units),
+  precise.format(p.entry_price), precise.format(p.mark_price), signed.format(p.open_net)];
+const tradeRow = (t, label = []) => [t.symbol, ...label, localTime(t.closed), money.format(t.fees), signed.format(t.net)];
+const metrics = ['closed-net','count','balance','open-net','drawdown','worst'];
 function showRows(book, rows, message) {
   const elements = rows.map(([market, ...values]) => {
     const row = document.createElement('tr');
@@ -77,30 +98,57 @@ function showRows(book, rows, message) {
   caption.textContent = message;
   caption.hidden = !message;
 }
+function showAccount(id, book) {
+  const values = book ? [booked(book.closed_net), book.closes, amount(book.balance), booked(book.open_net),
+    money.format(book.drawdown_pct) + '%', amount(book.worst_closed_loss)] : metrics.map(() => '—');
+  metrics.forEach((metric, index) => put(id + '-' + metric, values[index]));
+}
+function showMatched(matched) {
+  showAccount('half', matched?.half_size);
+  showAccount('original', matched?.original);
+  if (!matched) {
+    put('fund-period', 'The matched paper comparison is unavailable.');
+    showRows('open', [], 'Open positions unavailable.');
+    showRows('closed', [], 'Closed trades unavailable.');
+    return;
+  }
+  const period = 'Start ' + localTime(matched.start) + ' Kigali';
+  const costs = precise.format(matched.fee_rate * 100) + '% modeled cost per buy or sell.';
+  const through = matched.delayed ? 'Last available hour ends ' : 'Completed through ';
+  put('fund-period', matched.state === 'waiting_for_first_hour' ? period + ' · Awaiting the first completed hour. ' + costs :
+    period + ' · ' + through + localTime(matched.end) + ' Kigali · ' + costs);
+  const accounts = [['Half-size', matched.half_size], ['Original', matched.original]];
+  const positions = accounts.flatMap(([name, book]) => book.open_positions.map(p => positionRow(p, [name])));
+  const trades = accounts.flatMap(([name, book]) => book.closed_trades.map(t => ({t, name})))
+    .sort((a, b) => new Date(b.t.closed) - new Date(a.t.closed)).map(({t, name}) => tradeRow(t, [name]));
+  const total = accounts.reduce((sum, [, book]) => sum + book.closes, 0);
+  showRows('open', positions, positions.length ? '' : 'No open paper positions in the matched accounts.');
+  showRows('closed', trades, trades.length === 0 ? 'No trades have closed in the matched paper accounts.' :
+    total > trades.length ? 'Showing the latest closes from each account.' : '');
+}
+function showHistory(book) {
+  if (!book) {
+    put('fund-history-period', 'Original account history is unavailable.');
+    showRows('history-open', [], '');
+    showRows('history-closed', [], '');
+    return;
+  }
+  put('fund-history-period', 'Started ' + localTime(book.start) + ' Kigali · ' + book.closes +
+    ' closed trades · ' + booked(book.closed_net) + ' booked after fees.');
+  showRows('history-open', book.open_positions.map(p => positionRow(p)), book.open_positions.length ? '' : 'No open positions.');
+  showRows('history-closed', book.closed_trades.map(t => tradeRow(t)), book.closes ?
+    book.closes > book.closed_trades.length ? 'Showing the latest ' + book.closed_trades.length + ' closes.' : '' : 'No closed trades.');
+}
 async function refresh() {
   try {
     const response = await fetch('/api/funding-rebound', {cache: 'no-store', signal: AbortSignal.timeout(15000)});
     if (!response.ok) throw new Error('Paper statement unavailable');
     const data = await response.json();
-    const positions = data.open_positions.map(p => [p.symbol, localTime(p.opened), precise.format(p.units),
-      precise.format(p.entry_price), precise.format(p.mark_price), signed.format(p.open_net)]);
-    const trades = data.closed_trades.map(t => [t.symbol, localTime(t.closed), money.format(t.fees), signed.format(t.net)]);
-    put('fund-start', money.format(data.start_balance) + ' USDT');
-    put('fund-balance', money.format(data.balance) + ' USDT');
-    put('fund-open-net', signed.format(data.open_net) + ' USDT');
-    put('fund-closed-net', signed.format(data.closed_net) + ' USDT');
-    put('fund-count', data.closes);
-    const note = data.delayed ? 'Data delayed. Last completed hour ends ' : 'Completed through ';
-    put('fund-period', note + localTime(data.end) + ' Kigali · ' +
-      precise.format(data.fee_rate * 100) + '% modeled fee per buy or sell');
-    showRows('open', positions, positions.length ? '' : 'No open paper positions.');
-    showRows('closed', trades, trades.length === 0 ? 'No paper trades have closed yet.' :
-      data.closes > trades.length ? 'Showing the latest ' + trades.length + ' closes.' : '');
+    showMatched(data.matched);
+    showHistory(data);
   } catch {
-    for (const id of ['start', 'balance', 'open-net', 'closed-net', 'count']) put('fund-' + id, '—');
-    put('fund-period', 'Funding Rebound data is unavailable. This page will try again automatically.');
-    showRows('open', [], 'Open positions unavailable.');
-    showRows('closed', [], 'Closed trades unavailable.');
+    showMatched(null);
+    showHistory(null);
   }
 }
 refresh();

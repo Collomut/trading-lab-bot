@@ -7828,6 +7828,45 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "do not reconcile"):
             funding_rebound(data, now)
 
+    def test_funding_matched_uses_same_window_and_keeps_risk_and_fees(self):
+        from futures_paper_view import funding_matched
+
+        now = datetime(2026, 12, 14, 1, tzinfo=timezone.utc)
+        start = (now - timedelta(hours=2)).isoformat()
+        closed = now.isoformat()
+        trade = {"symbol": "BTC/USDT", "closed": closed, "fees": 2., "net": 4.}
+        half = {"equity":10004., "closed":1, "open_count":0, "closed_net":4., "open_net":0.,
+                "drawdown_pct":.1, "worst_closed_loss":0., "open_positions":[], "closed_trades":[trade]}
+        original = {**half, "equity":9999., "closed_net":-1., "drawdown_pct":.3, "worst_closed_loss":1.,
+                    "closed_trades":[{**trade,"net":-1.}]}
+        status = {"mode":"paper", "state":"ready", "completed_before":now.isoformat(),
+                  "funding_cooldown":{"state":"ready", "sample_hours":2, "started_at":start,
+                  "fee_rate":.0025, "standard":{"strategy":half, "reference":original}}}
+        matched = funding_matched(status, now)
+        self.assertEqual((matched["start"], matched["end"], matched["sample_hours"]), (start,closed,2))
+        self.assertEqual(matched["half_size"]["closed_net"], 4.)
+        self.assertEqual(matched["original"]["closed_net"], -1.)
+        self.assertEqual(matched["original"]["worst_closed_loss"], 1.)
+        self.assertEqual(matched["half_size"]["closed_trades"][0]["fees"], 2.)
+        trade["closed"] = (now - timedelta(hours=3)).isoformat()
+        with self.assertRaisesRegex(ValueError, "Invalid matched"):
+            funding_matched(status, now)
+
+    def test_funding_matched_can_wait_for_a_shared_first_hour(self):
+        from futures_paper_view import funding_matched
+
+        now = datetime(2026, 12, 13, 19, tzinfo=timezone.utc)
+        first = (now+timedelta(hours=1)).isoformat()
+        empty = {"equity":10000., "closed":0, "open_count":0, "closed_net":0., "open_net":0.,
+                 "drawdown_pct":0., "worst_closed_loss":0., "open_positions":[], "closed_trades":[]}
+        status = {"mode":"paper", "state":"ready", "completed_before":now.isoformat(),
+                  "funding_cooldown":{"state":"waiting_for_first_hour", "sample_hours":0, "started_at":first,
+                  "fee_rate":.0025, "standard":{"strategy":empty, "reference":empty}}}
+        self.assertEqual(funding_matched(status, now)["state"], "waiting_for_first_hour")
+        empty["drawdown_pct"] = 1
+        with self.assertRaisesRegex(ValueError, "Invalid matched"):
+            funding_matched(status, now)
+
     def test_futures_paper_compares_independent_balances_and_rejects_bad_data(self):
         from futures_paper_view import comparison
         stamp = datetime(2026, 12, 10, 20, tzinfo=timezone.utc)
