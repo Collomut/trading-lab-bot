@@ -165,6 +165,25 @@ def funding_matched(status, now, key="funding_cooldown", roles=("half_size", "or
             "history": history, "scenarios": scenarios}
 
 
+def active_funding_pair(wide, lineup):
+    if wide is None:
+        return None
+    promoted = lineup.get("state") == "promoted" and lineup.get("lead") == "wide_swing"
+    labels = {"wide_swing": "Wide Swings", "half_size": "Half-size"}
+    lead, comparison = ("wide_swing", "half_size") if promoted else ("half_size", "wide_swing")
+    history = wide["history"] if promoted else [[t,h,hd,w,wd] for t,w,wd,h,hd in wide["history"]]
+    scenarios = {name: {"lead": stats[lead], "comparison": stats[comparison]}
+                 for name,stats in wide["scenarios"].items()}
+    promotion = lineup.get("promotion") or {}
+    window = {key: wide[key] for key in ("start","end","delayed","sample_hours","fee_rate","state")}
+    return {**window, "lead": wide[lead], "comparison": wide[comparison],
+            "lead_name": labels[lead], "comparison_name": labels[comparison],
+            "history": history, "scenarios": scenarios,
+            "review": lineup.get("state", "waiting_for_trades"),
+            "min_closed": lineup.get("min_closed", 3),
+            "promoted_at": promotion.get("completed_through") if promoted else None}
+
+
 def funding_rebound(status, now):
     book = status["research_trials"]
     window = paper_window(status, book, now)
@@ -174,7 +193,8 @@ def funding_rebound(status, now):
         wide_swing = funding_matched(status, now, "funding_wide_swing", ("wide_swing", "half_size"))
     except (KeyError, TypeError, ValueError):
         wide_swing = None
-    return {**window, **history, "matched": funding_matched(status, now), "wide_swing": wide_swing}
+    return {**window, **history, "matched": funding_matched(status, now), "wide_swing": wide_swing,
+            "active": active_funding_pair(wide_swing, status.get("funding_lineup", {}))}
 
 
 async def read_comparison(view=comparison):

@@ -7922,9 +7922,26 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertEqual(result["wide_swing"]["half_size"]["closed_net"],0.)
         self.assertEqual(result["wide_swing"]["scenarios"]["delayed"]["wide_swing"]["closes"],1)
         self.assertNotIn("original",result["wide_swing"])
+        self.assertEqual(result["active"]["lead_name"],"Half-size")
+        self.assertEqual(result["active"]["comparison"]["closed_net"],3.)
+        status["funding_wide_swing"]["standard"]["history"] = [
+            [int(wide_start.timestamp()*1000),10000.,0.,10000.,0.],
+            [int(end.timestamp()*1000),10003.,.2,10000.,.0],
+        ]
+        result = funding_rebound(status,end)
+        self.assertEqual(result["active"]["history"][-1][1:],[10000.,0.,10003.,.2])
+        status["funding_lineup"] = {"lead":"wide_swing","comparison":"half_size","state":"promoted",
+                                    "promotion":{"completed_through":end.isoformat()}}
+        result = funding_rebound(status,end)
+        self.assertEqual(result["active"]["lead_name"],"Wide Swings")
+        self.assertEqual(result["active"]["comparison_name"],"Half-size")
+        self.assertEqual(result["active"]["promoted_at"],end.isoformat())
+        self.assertEqual(result["active"]["history"][-1][1:],[10003.,.2,10000.,0.])
+        self.assertEqual(result["active"]["scenarios"]["delayed"]["lead"]["closed_net"],3.)
         status["funding_wide_swing"]["sample_hours"] = 2
         result = funding_rebound(status,end)
         self.assertIsNone(result["wide_swing"])
+        self.assertIsNone(result["active"])
         self.assertIsNotNone(result["matched"])
 
     def test_futures_paper_compares_independent_balances_and_rejects_bad_data(self):

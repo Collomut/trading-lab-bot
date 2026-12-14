@@ -50,13 +50,15 @@
   <header class="page-head"><div><h1>Funding Rebound</h1>
     <p class="intro">Compare Funding Rebound’s spot paper strategies over matched trading hours.</p></div></header>
   <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
+  <p class="help" id="fund-review"></p>
+  <p class="help"><a href="https://v1-profit-observer-production.up.railway.app/#funding-cooldown">Earlier runs in the paper observer</a></p>
   <section class="funding-kpis" aria-label="Matched paper results">
-    <div class="card funding-kpi"><h2>Booked net after fees · Half-size</h2><strong id="half-closed-net">—</strong>
-      <p class="help">Original <span id="original-closed-net">—</span></p></div>
-    <div class="card funding-kpi"><h2>Largest drop from peak · Half-size</h2><strong id="half-drawdown">—</strong>
-      <p class="help">Original <span id="original-drawdown">—</span></p></div>
-    <div class="card funding-kpi"><h2>Closed trades · Half-size</h2><strong id="half-count">—</strong>
-      <p class="help">Original <span id="original-count">—</span></p></div>
+    <div class="card funding-kpi"><h2>Booked net after fees · <span data-funding-role="lead">Half-size</span></h2><strong id="lead-closed-net">—</strong>
+      <p class="help"><span data-funding-role="comparison">Wide Swings</span> <span id="comparison-closed-net">—</span></p></div>
+    <div class="card funding-kpi"><h2>Largest drop from peak · <span data-funding-role="lead">Half-size</span></h2><strong id="lead-drawdown">—</strong>
+      <p class="help"><span data-funding-role="comparison">Wide Swings</span> <span id="comparison-drawdown">—</span></p></div>
+    <div class="card funding-kpi"><h2>Closed trades · <span data-funding-role="lead">Half-size</span></h2><strong id="lead-count">—</strong>
+      <p class="help"><span data-funding-role="comparison">Wide Swings</span> <span id="comparison-count">—</span></p></div>
   </section>
   <section class="card analytics-section" aria-labelledby="fund-chart-title">
     <div class="analytics-heading">
@@ -67,9 +69,9 @@
         <button type="button" data-funding-chart="drawdown" aria-pressed="false">Drawdown</button>
       </div>
     </div>
-    <div class="funding-legend"><span><i aria-hidden="true"></i>Half-size · Lead</span><span><i aria-hidden="true"></i>Original</span></div>
+    <div class="funding-legend"><span><i aria-hidden="true"></i><b data-funding-role="lead">Half-size</b> · Lead</span><span><i aria-hidden="true"></i><b data-funding-role="comparison">Wide Swings</b></span></div>
     <div class="analytics-chart">
-      <canvas id="fund-chart" tabindex="0" aria-label="Half-size and original performance over the same hours"
+      <canvas id="fund-chart" tabindex="0" aria-label="Lead and comparison performance over the same hours"
               aria-describedby="fund-chart-readout" hidden></canvas>
       <p id="fund-chart-empty" class="analytics-empty">Waiting for the first completed paper hour.</p>
     </div>
@@ -80,14 +82,14 @@
       <h2 id="fund-trade-quality">Trade quality</h2>
       <p class="help" id="fund-strength-note">The comparison will show strengths as trades close.</p>
       <div class="analytics-table-wrap">
-        <table><thead><tr><th scope="col">Measure</th><th scope="col">Half-size</th><th scope="col">Original</th></tr></thead>
+        <table><thead><tr><th scope="col">Measure</th><th scope="col" data-funding-role="lead">Half-size</th><th scope="col" data-funding-role="comparison">Wide Swings</th></tr></thead>
           <tbody>
-          <tr><th scope="row">Average after fees per trade</th><td id="half-average">—</td><td id="original-average">—</td></tr>
-          <tr><th scope="row">Winning trades</th><td id="half-win">—</td><td id="original-win">—</td></tr>
-          <tr><th scope="row">Profit factor</th><td id="half-factor">—</td><td id="original-factor">—</td></tr>
-          <tr><th scope="row">Worst closed trade loss</th><td id="half-worst">—</td><td id="original-worst">—</td></tr>
-          <tr><th scope="row">Costs paid on closed trades</th><td id="half-costs">—</td><td id="original-costs">—</td></tr>
-          <tr><th scope="row">Estimated net on open positions</th><td id="half-open-net">—</td><td id="original-open-net">—</td></tr>
+          <tr><th scope="row">Average after fees per trade</th><td id="lead-average">—</td><td id="comparison-average">—</td></tr>
+          <tr><th scope="row">Winning trades</th><td id="lead-win">—</td><td id="comparison-win">—</td></tr>
+          <tr><th scope="row">Profit factor</th><td id="lead-factor">—</td><td id="comparison-factor">—</td></tr>
+          <tr><th scope="row">Worst closed trade loss</th><td id="lead-worst">—</td><td id="comparison-worst">—</td></tr>
+          <tr><th scope="row">Costs paid on closed trades</th><td id="lead-costs">—</td><td id="comparison-costs">—</td></tr>
+          <tr><th scope="row">Estimated net on open positions</th><td id="lead-open-net">—</td><td id="comparison-open-net">—</td></tr>
           </tbody>
         </table>
       </div>
@@ -96,43 +98,12 @@
       <h2 id="fund-scenario-title">Execution stress</h2>
       <p class="help">Each cell shows booked net after costs and the largest account drop.</p>
       <div class="analytics-table-wrap funding-scenario">
-        <table><thead><tr><th scope="col">Scenario</th><th scope="col">Half-size</th><th scope="col">Original</th></tr></thead>
+        <table><thead><tr><th scope="col">Scenario</th><th scope="col" data-funding-role="lead">Half-size</th><th scope="col" data-funding-role="comparison">Wide Swings</th></tr></thead>
           <tbody id="fund-scenarios"></tbody>
         </table>
       </div>
     </section>
   </div>
-  <section class="card analytics-section" aria-labelledby="fund-wide-title">
-    <h2 id="fund-wide-title">Wide swings · Paper trial</h2>
-    <p class="help">Cuts new positions in half when market price swings have stayed unusually wide over six completed hours. Both accounts start at the same time with separate paper balances.</p>
-    <p class="help" id="fund-wide-period" role="status">Reading the wide-swings comparison…</p>
-    <p class="help" id="fund-wide-summary-message"></p>
-    <div class="analytics-table-wrap" id="fund-wide-summary-table" hidden>
-      <table><thead><tr><th scope="col">Measure</th><th scope="col">Wide swings</th><th scope="col">Half-size</th></tr></thead>
-        <tbody id="fund-wide-summary-rows"></tbody></table>
-    </div>
-    <details>
-      <summary>Execution stress and paper trades</summary>
-      <div class="analytics-table-wrap funding-scenario">
-        <table><thead><tr><th scope="col">Execution</th><th scope="col">Wide swings</th><th scope="col">Half-size</th></tr></thead>
-          <tbody id="fund-wide-scenarios"></tbody></table>
-      </div>
-      <h3>Open positions</h3>
-      <p class="help" id="fund-wide-open-message"></p>
-      <div class="analytics-table-wrap" id="fund-wide-open-table" hidden>
-        <table><thead><tr><th scope="col">Market</th><th scope="col">Account</th><th scope="col">Opened in Kigali</th><th scope="col">Units</th>
-          <th scope="col">Buy price (USDT)</th><th scope="col">Latest price (USDT)</th><th scope="col">Estimated net (USDT)</th></tr></thead>
-          <tbody id="fund-wide-open-rows"></tbody></table>
-      </div>
-      <h3>Closed trades</h3>
-      <p class="help" id="fund-wide-closed-message"></p>
-      <div class="analytics-table-wrap" id="fund-wide-closed-table" hidden>
-        <table><thead><tr><th scope="col">Market</th><th scope="col">Account</th><th scope="col">Closed in Kigali</th>
-          <th scope="col">Buy and sell fees (USDT)</th><th scope="col">Net after fees (USDT)</th></tr></thead>
-          <tbody id="fund-wide-closed-rows"></tbody></table>
-      </div>
-    </details>
-  </section>
   <section class="card analytics-section">
     <h2>Open paper positions</h2>
     <p id="fund-open-message" class="help">Waiting for paper account data.</p>
@@ -151,22 +122,6 @@
         <tbody id="fund-closed-rows"></tbody></table>
     </div>
   </section>
-  <details class="card analytics-section">
-    <summary>Original paper account history</summary>
-    <p class="help" id="fund-history-period">Reading the original account…</p>
-    <p class="help" id="fund-history-open-message"></p>
-    <div class="analytics-table-wrap" id="fund-history-open-table" hidden>
-      <table><thead><tr><th scope="col">Market</th><th scope="col">Opened in Kigali</th><th scope="col">Units</th>
-        <th scope="col">Buy price (USDT)</th><th scope="col">Latest price (USDT)</th><th scope="col">Estimated net (USDT)</th></tr></thead>
-        <tbody id="fund-history-open-rows"></tbody></table>
-    </div>
-    <p class="help" id="fund-history-closed-message"></p>
-    <div class="analytics-table-wrap" id="fund-history-closed-table" hidden>
-      <table><thead><tr><th scope="col">Market</th><th scope="col">Closed in Kigali</th>
-        <th scope="col">Buy and sell fees (USDT)</th><th scope="col">Net after fees (USDT)</th></tr></thead>
-        <tbody id="fund-history-closed-rows"></tbody></table>
-    </div>
-  </details>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -202,6 +157,7 @@ const scenarios = [
   ['severe', 'Severe costs and 3-hour delay']
 ];
 const canvas = $('fund-chart');
+const roleNames = {lead:'Half-size', comparison:'Wide Swings'};
 let chartMode = 'value';
 let history = [];
 let selected = null;
@@ -299,8 +255,8 @@ function drawHistory() {
     }
   }
   const format = drop ? percent : amount;
-  put('fund-chart-readout', localTime(current[0]) + ' Kigali · Half-size ' + format(current[columns[0]]) +
-    ' · Original ' + format(current[columns[1]]));
+  put('fund-chart-readout', localTime(current[0]) + ' Kigali · ' + roleNames.lead + ' ' + format(current[columns[0]]) +
+    ' · ' + roleNames.comparison + ' ' + format(current[columns[1]]));
 }
 
 function moveSelection(index) {
@@ -339,14 +295,14 @@ for (const button of chartButtons) {
 new ResizeObserver(drawHistory).observe($('fund-chart').parentElement);
 new MutationObserver(drawHistory).observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
 
-function showScenarios(data, list = 'fund-scenarios', keys = ['half_size','original']) {
+function showScenarios(data) {
   const rows = scenarios.map(([id,name]) => {
     const row = document.createElement('tr');
     const title = document.createElement('th');
     title.scope = 'row';
     title.textContent = name;
     row.append(title);
-    for (const key of keys) {
+    for (const key of ['lead','comparison']) {
       const cell = document.createElement('td');
       const net = document.createElement('span');
       const risk = document.createElement('small');
@@ -358,17 +314,17 @@ function showScenarios(data, list = 'fund-scenarios', keys = ['half_size','origi
     }
     return row;
   });
-  $(list).replaceChildren(...rows);
+  $('fund-scenarios').replaceChildren(...rows);
 }
 
 function showStrengths(matched) {
-  const half = matched?.half_size;
-  const original = matched?.original;
+  const first = matched?.lead;
+  const second = matched?.comparison;
   for (const key of Object.keys(metrics)) {
-    $('half-'+key).classList.remove('funding-ahead');
-    $('original-'+key).classList.remove('funding-ahead');
+    $('lead-'+key).classList.remove('funding-ahead');
+    $('comparison-'+key).classList.remove('funding-ahead');
   }
-  if (!half?.closes || !original?.closes) {
+  if (!first?.closes || !second?.closes) {
     put('fund-strength-note', 'Waiting for closed trades in both accounts before comparing trade quality.');
     return;
   }
@@ -378,17 +334,17 @@ function showStrengths(matched) {
     ['drawdown','drawdown_pct',-1,'smaller drawdown'],
     ['worst','worst_closed_loss',-1,'smaller worst loss']
   ];
-  const leads = {half:[], original:[]};
+  const strengths = {lead:[], comparison:[]};
   for (const [id,key,direction,label] of comparisons) {
-    if (half[key] == null || original[key] == null) continue;
-    const delta = direction*(half[key]-original[key]);
+    if (first[key] == null || second[key] == null) continue;
+    const delta = direction*(first[key]-second[key]);
     if (Math.abs(delta) < .005) continue;
-    const lead = delta > 0 ? 'half' : 'original';
-    $(lead+'-'+id).classList.add('funding-ahead');
-    leads[lead].push(label);
+    const stronger = delta > 0 ? 'lead' : 'comparison';
+    $(stronger+'-'+id).classList.add('funding-ahead');
+    strengths[stronger].push(label);
   }
-  const summary = [['half','Half-size'],['original','Original']].flatMap(([key,label]) =>
-    leads[key].length ? [label + ' leads on ' + new Intl.ListFormat('en').format(leads[key]) + '.'] : []);
+  const summary = Object.entries(strengths).flatMap(([role, items]) =>
+    items.length ? [roleNames[role] + ' leads on ' + new Intl.ListFormat('en').format(items) + '.'] : []);
   put('fund-strength-note', summary.length ? summary.join(' ') : 'The measured results are tied so far.');
 }
 function showRows(book, rows, message) {
@@ -415,8 +371,16 @@ function showAccount(id, book) {
   for (const [key, format] of Object.entries(metrics)) put(id+'-'+key, book ? format(book) : '—');
 }
 function showMatched(matched) {
-  showAccount('half', matched?.half_size);
-  showAccount('original', matched?.original);
+  if (matched) {
+    roleNames.lead = matched.lead_name;
+    roleNames.comparison = matched.comparison_name;
+    document.querySelectorAll('[data-funding-role]').forEach(node => {
+      node.textContent = roleNames[node.dataset.fundingRole];
+    });
+    canvas.setAttribute('aria-label', roleNames.lead + ' and ' + roleNames.comparison + ' over the same hours');
+  }
+  showAccount('lead', matched?.lead);
+  showAccount('comparison', matched?.comparison);
   showScenarios(matched?.scenarios);
   showStrengths(matched);
   history = matched?.history ?? [];
@@ -425,6 +389,7 @@ function showMatched(matched) {
   drawHistory();
   if (!matched) {
     put('fund-period', 'The matched paper comparison is unavailable.');
+    put('fund-review', '');
     showRows('open', [], 'Open positions unavailable.');
     showRows('closed', [], 'Closed trades unavailable.');
     return;
@@ -434,7 +399,14 @@ function showMatched(matched) {
   const through = matched.delayed ? 'Last available hour ends ' : 'Completed through ';
   put('fund-period', matched.state === 'waiting_for_first_hour' ? period + ' · Awaiting the first completed hour. ' + costs :
     period + ' · ' + through + localTime(matched.end) + ' Kigali · ' + costs);
-  const accounts = [['Half-size', matched.half_size], ['Original', matched.original]];
+  if (matched.promoted_at) {
+    put('fund-review', 'Lead promoted on matched results through ' + localTime(matched.promoted_at) + ' Kigali.');
+  } else {
+    put('fund-review', matched.review === 'awaiting_edge' ?
+      'Both accounts have closed trades. The comparison is still being tested for higher profit after fees and lower or equal risk.' :
+      'Promotion requires at least ' + matched.min_closed + ' closes per account under standard, delayed and severe execution.');
+  }
+  const accounts = [[roleNames.lead, matched.lead], [roleNames.comparison, matched.comparison]];
   const positions = accounts.flatMap(([name, book]) => book.open_positions.map(p => positionRow(p, [name])));
   const trades = accounts.flatMap(([name, book]) => book.closed_trades.map(t => ({t, name})))
     .sort((a, b) => new Date(b.t.closed) - new Date(a.t.closed)).map(({t, name}) => tradeRow(t, [name]));
@@ -443,61 +415,14 @@ function showMatched(matched) {
   showRows('closed', trades, trades.length === 0 ? 'No trades have closed in the matched paper accounts.' :
     total > trades.length ? 'Showing the latest closes from each account.' : '');
 }
-function showHistory(book) {
-  if (!book) {
-    put('fund-history-period', 'Original account history is unavailable.');
-    showRows('history-open', [], '');
-    showRows('history-closed', [], '');
-    return;
-  }
-  put('fund-history-period', 'Started ' + localTime(book.start) + ' Kigali · ' + book.closes +
-    ' closed trades · ' + booked(book.closed_net) + ' booked after fees.');
-  showRows('history-open', book.open_positions.map(p => positionRow(p)), book.open_positions.length ? '' : 'No open positions.');
-  showRows('history-closed', book.closed_trades.map(t => tradeRow(t)), book.closes ?
-    book.closes > book.closed_trades.length ? 'Showing the latest ' + book.closed_trades.length + ' closes.' : '' : 'No closed trades.');
-}
-function showWideSwing(book) {
-  showScenarios(book?.scenarios, 'fund-wide-scenarios', ['wide_swing','half_size']);
-  if (!book) {
-    put('fund-wide-period', 'The matched wide-swings comparison is unavailable.');
-    showRows('wide-summary', [], '');
-    showRows('wide-open', [], '');
-    showRows('wide-closed', [], '');
-    return;
-  }
-  const period = 'Start ' + localTime(book.start) + ' Kigali';
-  const through = book.delayed ? ' · Last available hour ends ' : ' · Completed through ';
-  put('fund-wide-period', period + (book.state === 'waiting_for_first_hour' ? ' · Awaiting the first completed paper hour.' :
-    through + localTime(book.end) + ' Kigali.'));
-  const pair = [book.wide_swing, book.half_size];
-  const summary = [
-    ['Booked after fees', metrics['closed-net']],
-    ['Account value', account => amount(account.balance)],
-    ['Estimated net on open positions', metrics['open-net']],
-    ['Largest drop from peak', metrics.drawdown],
-    ['Worst closed trade loss', metrics.worst],
-    ['Closed trades', metrics.count]
-  ].map(([label, display]) => [label, ...pair.map(display)]);
-  showRows('wide-summary', summary, '');
-  const accounts = [['Wide swings', book.wide_swing], ['Half-size', book.half_size]];
-  const positions = accounts.flatMap(([label, account]) => account.open_positions.map(p => positionRow(p, [label])));
-  const trades = accounts.flatMap(([label, account]) => account.closed_trades.map(t => ({t, label})))
-    .sort((a, b) => new Date(b.t.closed) - new Date(a.t.closed)).map(({t,label}) => tradeRow(t, [label]));
-  showRows('wide-open', positions, positions.length ? '' : 'No open positions in these accounts.');
-  showRows('wide-closed', trades, trades.length ? '' : 'No trades have closed in these accounts.');
-}
 async function refresh() {
   try {
     const response = await fetch('/api/funding-rebound', {cache: 'no-store', signal: AbortSignal.timeout(15000)});
     if (!response.ok) throw new Error('Paper statement unavailable');
     const data = await response.json();
-    showMatched(data.matched);
-    showWideSwing(data.wide_swing);
-    showHistory(data);
+    showMatched(data.active);
   } catch {
     showMatched(null);
-    showWideSwing(null);
-    showHistory(null);
   }
 }
 refresh();
