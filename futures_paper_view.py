@@ -100,7 +100,7 @@ def funding_metrics(summary):
             "profit_factor": gross_wins/gross_losses if gross_losses else None}
 
 
-def matched_history(raw, start, end, pair):
+def matched_history(raw, start, end, strategy, reference):
     if not isinstance(raw, list) or len(raw) > 720:
         raise ValueError("Invalid matched paper history")
     first, last = (int(t.timestamp()*1000) for t in (start, end))
@@ -116,14 +116,14 @@ def matched_history(raw, start, end, pair):
         previous = stamp
     if raw and (raw[0] != [first,PAPER_START_USDT,0,PAPER_START_USDT,0]
                 or (raw[-1][0] == last and
-                    (not math.isclose(raw[-1][1], pair["half_size"]["balance"], abs_tol=1e-6)
-                     or not math.isclose(raw[-1][3], pair["original"]["balance"], abs_tol=1e-6)))):
+                    (not math.isclose(raw[-1][1], strategy["balance"], abs_tol=1e-6)
+                     or not math.isclose(raw[-1][3], reference["balance"], abs_tol=1e-6)))):
         raise ValueError("Matched paper chart and balances do not reconcile")
     return raw
 
 
-def funding_matched(status, now):
-    book = status.get("funding_cooldown")
+def funding_matched(status, now, key="funding_cooldown", roles=("half_size", "original")):
+    book = status.get(key)
     if book is None or "sample_hours" not in book:
         return None
     state = book["state"]
@@ -138,8 +138,9 @@ def funding_matched(status, now):
         raise ValueError("Invalid matched paper fee")
 
     pair = {}
-    for key, role in (("strategy", "half_size"), ("reference", "original")):
-        summary = book["standard"][key]
+    account_roles = tuple(zip(("strategy", "reference"), roles))
+    for account, role in account_roles:
+        summary = book["standard"][account]
         stats = funding_statement({**summary, "start_balance": PAPER_START_USDT,
                                    "balance": summary["equity"], "fee_rate": fee}, summary["closed"])
         metrics = funding_metrics(summary)
@@ -157,13 +158,9 @@ def funding_matched(status, now):
                 or (pending and (stats["closes"] or stats["open_positions"] or drawdown or worst))):
             raise ValueError("Invalid matched Funding Rebound figures")
         pair[role] = {**stats, **metrics}
-    history = matched_history(book["standard"].get("history", []), start, end, pair)
-    scenarios = {"standard": {k: funding_metrics(book["standard"][v])
-                              for k,v in (("half_size","strategy"),("original","reference"))}}
-    for name in ("stress", "delayed", "severe"):
-        if name in book:
-            scenarios[name] = {"half_size": funding_metrics(book[name]["strategy"]),
-                               "original": funding_metrics(book[name]["reference"])}
+    history = matched_history(book["standard"].get("history", []), start, end, *(pair[role] for role in roles))
+    scenarios = {name: {role: funding_metrics(book[name][account]) for account,role in account_roles}
+                 for name in ("standard", "stress", "delayed", "severe") if name in book}
     return {**window, **pair, "state": state, "sample_hours": book["sample_hours"], "fee_rate": fee,
             "history": history, "scenarios": scenarios}
 
@@ -173,7 +170,11 @@ def funding_rebound(status, now):
     window = paper_window(status, book, now)
     metrics = book["funding_rebound"]["25"]
     history = funding_statement(metrics["account"], metrics["trades"])
-    return {**window, **history, "matched": funding_matched(status, now)}
+    try:
+        wide_swing = funding_matched(status, now, "funding_wide_swing", ("wide_swing", "half_size"))
+    except (KeyError, TypeError, ValueError):
+        wide_swing = None
+    return {**window, **history, "matched": funding_matched(status, now), "wide_swing": wide_swing}
 
 
 async def read_comparison(view=comparison):

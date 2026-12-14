@@ -48,7 +48,7 @@
 <!--PAPER_NAV-->
 <main class="container">
   <header class="page-head"><div><h1>Funding Rebound</h1>
-    <p class="intro">Two spot paper accounts compare the half-size rule with the original Funding Rebound over the same hours.</p></div></header>
+    <p class="intro">Compare Funding Rebound’s spot paper strategies over matched trading hours.</p></div></header>
   <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
   <section class="funding-kpis" aria-label="Matched paper results">
     <div class="card funding-kpi"><h2>Booked net after fees · Half-size</h2><strong id="half-closed-net">—</strong>
@@ -102,6 +102,37 @@
       </div>
     </section>
   </div>
+  <section class="card analytics-section" aria-labelledby="fund-wide-title">
+    <h2 id="fund-wide-title">Wide swings · Paper trial</h2>
+    <p class="help">Cuts new positions in half when market price swings have stayed unusually wide over six completed hours. Both accounts start at the same time with separate paper balances.</p>
+    <p class="help" id="fund-wide-period" role="status">Reading the wide-swings comparison…</p>
+    <p class="help" id="fund-wide-summary-message"></p>
+    <div class="analytics-table-wrap" id="fund-wide-summary-table" hidden>
+      <table><thead><tr><th scope="col">Measure</th><th scope="col">Wide swings</th><th scope="col">Half-size</th></tr></thead>
+        <tbody id="fund-wide-summary-rows"></tbody></table>
+    </div>
+    <details>
+      <summary>Execution stress and paper trades</summary>
+      <div class="analytics-table-wrap funding-scenario">
+        <table><thead><tr><th scope="col">Execution</th><th scope="col">Wide swings</th><th scope="col">Half-size</th></tr></thead>
+          <tbody id="fund-wide-scenarios"></tbody></table>
+      </div>
+      <h3>Open positions</h3>
+      <p class="help" id="fund-wide-open-message"></p>
+      <div class="analytics-table-wrap" id="fund-wide-open-table" hidden>
+        <table><thead><tr><th scope="col">Market</th><th scope="col">Account</th><th scope="col">Opened in Kigali</th><th scope="col">Units</th>
+          <th scope="col">Buy price (USDT)</th><th scope="col">Latest price (USDT)</th><th scope="col">Estimated net (USDT)</th></tr></thead>
+          <tbody id="fund-wide-open-rows"></tbody></table>
+      </div>
+      <h3>Closed trades</h3>
+      <p class="help" id="fund-wide-closed-message"></p>
+      <div class="analytics-table-wrap" id="fund-wide-closed-table" hidden>
+        <table><thead><tr><th scope="col">Market</th><th scope="col">Account</th><th scope="col">Closed in Kigali</th>
+          <th scope="col">Buy and sell fees (USDT)</th><th scope="col">Net after fees (USDT)</th></tr></thead>
+          <tbody id="fund-wide-closed-rows"></tbody></table>
+      </div>
+    </details>
+  </section>
   <section class="card analytics-section">
     <h2>Open paper positions</h2>
     <p id="fund-open-message" class="help">Waiting for paper account data.</p>
@@ -308,14 +339,14 @@ for (const button of chartButtons) {
 new ResizeObserver(drawHistory).observe($('fund-chart').parentElement);
 new MutationObserver(drawHistory).observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
 
-function showScenarios(data) {
+function showScenarios(data, list = 'fund-scenarios', keys = ['half_size','original']) {
   const rows = scenarios.map(([id,name]) => {
     const row = document.createElement('tr');
     const title = document.createElement('th');
     title.scope = 'row';
     title.textContent = name;
     row.append(title);
-    for (const key of ['half_size','original']) {
+    for (const key of keys) {
       const cell = document.createElement('td');
       const net = document.createElement('span');
       const risk = document.createElement('small');
@@ -327,7 +358,7 @@ function showScenarios(data) {
     }
     return row;
   });
-  $('fund-scenarios').replaceChildren(...rows);
+  $(list).replaceChildren(...rows);
 }
 
 function showStrengths(matched) {
@@ -425,15 +456,47 @@ function showHistory(book) {
   showRows('history-closed', book.closed_trades.map(t => tradeRow(t)), book.closes ?
     book.closes > book.closed_trades.length ? 'Showing the latest ' + book.closed_trades.length + ' closes.' : '' : 'No closed trades.');
 }
+function showWideSwing(book) {
+  showScenarios(book?.scenarios, 'fund-wide-scenarios', ['wide_swing','half_size']);
+  if (!book) {
+    put('fund-wide-period', 'The matched wide-swings comparison is unavailable.');
+    showRows('wide-summary', [], '');
+    showRows('wide-open', [], '');
+    showRows('wide-closed', [], '');
+    return;
+  }
+  const period = 'Start ' + localTime(book.start) + ' Kigali';
+  const through = book.delayed ? ' · Last available hour ends ' : ' · Completed through ';
+  put('fund-wide-period', period + (book.state === 'waiting_for_first_hour' ? ' · Awaiting the first completed paper hour.' :
+    through + localTime(book.end) + ' Kigali.'));
+  const pair = [book.wide_swing, book.half_size];
+  const summary = [
+    ['Booked after fees', metrics['closed-net']],
+    ['Account value', account => amount(account.balance)],
+    ['Estimated net on open positions', metrics['open-net']],
+    ['Largest drop from peak', metrics.drawdown],
+    ['Worst closed trade loss', metrics.worst],
+    ['Closed trades', metrics.count]
+  ].map(([label, display]) => [label, ...pair.map(display)]);
+  showRows('wide-summary', summary, '');
+  const accounts = [['Wide swings', book.wide_swing], ['Half-size', book.half_size]];
+  const positions = accounts.flatMap(([label, account]) => account.open_positions.map(p => positionRow(p, [label])));
+  const trades = accounts.flatMap(([label, account]) => account.closed_trades.map(t => ({t, label})))
+    .sort((a, b) => new Date(b.t.closed) - new Date(a.t.closed)).map(({t,label}) => tradeRow(t, [label]));
+  showRows('wide-open', positions, positions.length ? '' : 'No open positions in these accounts.');
+  showRows('wide-closed', trades, trades.length ? '' : 'No trades have closed in these accounts.');
+}
 async function refresh() {
   try {
     const response = await fetch('/api/funding-rebound', {cache: 'no-store', signal: AbortSignal.timeout(15000)});
     if (!response.ok) throw new Error('Paper statement unavailable');
     const data = await response.json();
     showMatched(data.matched);
+    showWideSwing(data.wide_swing);
     showHistory(data);
   } catch {
     showMatched(null);
+    showWideSwing(null);
     showHistory(null);
   }
 }

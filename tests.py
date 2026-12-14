@@ -7894,6 +7894,39 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"do not reconcile"):
             funding_matched(status,end)
 
+    def test_wide_swing_paper_comparison_has_its_own_window_and_half_size_reference(self):
+        from futures_paper_view import funding_rebound
+
+        end = datetime(2026, 12, 14, 3, tzinfo=timezone.utc)
+        current_start = end - timedelta(hours=2)
+        wide_start = end - timedelta(hours=1)
+        empty = {"start_balance": 10000., "balance": 10000., "equity": 10000., "closed": 0, "open_count": 0,
+                 "closed_net": 0., "open_net": 0., "fee_rate": .0025, "drawdown_pct": 0.,
+                 "worst_closed_loss": 0., "open_positions": [], "closed_trades": []}
+        trade = {"symbol": "ADA/USDT", "closed": end.isoformat(), "net": 3., "fees": 1.}
+        win = {**empty, "equity": 10003., "closed": 1, "closed_net": 3., "closed_trades": [trade]}
+        status = {
+            "mode": "paper", "state": "ready", "completed_before": end.isoformat(),
+            "research_trials": {"started_at": current_start.isoformat(), "sample_hours": 2,
+                                "funding_rebound": {"25": {"account": empty, "trades": 0}}},
+            "funding_cooldown": {"started_at": current_start.isoformat(), "sample_hours": 2, "state": "ready",
+                                 "fee_rate": .0025, "standard": {"strategy": empty, "reference": empty}},
+            "funding_wide_swing": {"started_at": wide_start.isoformat(), "sample_hours": 1, "state": "ready",
+                                   "fee_rate": .0025, "standard": {"strategy": win, "reference": empty},
+                                   "delayed": {"strategy": win, "reference": empty}},
+        }
+        result = funding_rebound(status,end)
+        self.assertEqual(result["matched"]["start"],current_start.isoformat())
+        self.assertEqual(result["wide_swing"]["start"],wide_start.isoformat())
+        self.assertEqual(result["wide_swing"]["wide_swing"]["closed_net"],3.)
+        self.assertEqual(result["wide_swing"]["half_size"]["closed_net"],0.)
+        self.assertEqual(result["wide_swing"]["scenarios"]["delayed"]["wide_swing"]["closes"],1)
+        self.assertNotIn("original",result["wide_swing"])
+        status["funding_wide_swing"]["sample_hours"] = 2
+        result = funding_rebound(status,end)
+        self.assertIsNone(result["wide_swing"])
+        self.assertIsNotNone(result["matched"])
+
     def test_futures_paper_compares_independent_balances_and_rejects_bad_data(self):
         from futures_paper_view import comparison
         stamp = datetime(2026, 12, 10, 20, tzinfo=timezone.utc)
