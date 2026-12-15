@@ -1207,6 +1207,7 @@ async function refreshStatus() {
     action.dataset.manualReview = manualResume ? '1' : '0';
     action.dataset.manualPositionRecovery = d.manual_position_policy_recovery_available ? '1' : '0';
     action.dataset.manualOperatorPositions = d.manual_operator_positions_present ? '1' : '0';
+    action.dataset.partialEntryReviewSymbol = d.partial_entry_review_symbol || '';
     action.dataset.intent = (paused || manualResume) ? 'resume' : 'pause';
     action.disabled = haltLocked || (paused && !d.resume_available && !manualResume);
 
@@ -1312,7 +1313,10 @@ $('entry-control').addEventListener('click', async () => {
   const manualReview = paused && $('entry-control').dataset.manualReview === '1';
   const manualPositionRecovery = $('entry-control').dataset.manualPositionRecovery === '1';
   const manualOperatorPositions = $('entry-control').dataset.manualOperatorPositions === '1';
-  const reviewText = manualOperatorPositions
+  const partialEntryReviewSymbol = $('entry-control').dataset.partialEntryReviewSymbol;
+  const reviewText = partialEntryReviewSymbol
+    ? `Review the partial fill for ${partialEntryReviewSymbol}. Trial will recheck balances and the protective stop before resuming new Demo entries. The existing position stays open.`
+    : manualOperatorPositions
     ? 'Review Binance Demo. Manual positions stay open with current stop settings.\nNo order is sent. New bot entries resume after checks pass.'
     : manualPositionRecovery
     ? 'Review Binance Demo. The manual position and stop setting stay unchanged.\nNo order is sent. Daily and drawdown limits remain active.'

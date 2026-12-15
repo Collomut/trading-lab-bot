@@ -5242,6 +5242,68 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertIn("positions", message)
             self.assertTrue(bot.risk_manager._is_halted)
 
+    def test_demo_partial_entry_requires_a_fresh_matching_stop_before_resume(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(name="binance", paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["DOGE/USDT", "BTC/USDT"]),
+            )
+            bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot._cycle_lock = threading.Lock()
+            bot._last_account_error = ""
+            bot._last_reconciliation_ok = False
+            risk = bot.risk_manager
+            risk.store.write_state("paper_environment", "demo")
+            risk.store.write_state("baseline_asset_balances", {"DOGE": "0", "BTC": "0"})
+            position = risk.open_position("DOGE/USDT", .0447, 118.0, order_id="buy-doge", route="recovery",
+                                          stop_loss_override=.04425, entry_fee_quote=.00395634)
+            risk.attach_exchange_stop("DOGE/USDT", "stop-doge", "stop-doge-client")
+            risk.open_position("BTC/USDT", 44000.0, .01, route="manual_operator", stop_policy="operator_no_stop")
+            risk.set_exit_only()
+            reason = "Partial entry fill for DOGE/USDT was protected; manual review required"
+            risk.halt(reason)
+
+            bot.exchange = Mock(is_fallback_simulated=False)
+            bot.exchange.exchange.precisionMode = 2
+            bot.exchange.exchange.market.return_value = {"precision": {"amount": 8}}
+            bot.exchange.amount_to_precision.return_value = "118"
+            bot.exchange.price_to_precision.return_value = ".04425"
+            stop = {"id": "stop-doge", "clientOrderId": "stop-doge-client", "symbol": "DOGE/USDT",
+                    "side": "sell", "amount": "118", "filled": "0", "stopPrice": ".04425"}
+            balance = {"total": {"DOGE": "118", "BTC": ".01", "USDT": "3900"}}
+            bot.exchange.fetch_account_snapshot.return_value = (balance, [stop])
+
+            self.assertFalse(bot.resume_entries()[0])
+            self.assertTrue(risk._is_halted)
+            bot.config.exchange.paper_environment = "testnet"
+            self.assertFalse(bot.resume_entries(acknowledge_manual_halt=True)[0])
+            bot.config.exchange.paper_environment = "demo"
+            position.accounting_complete = False
+            self.assertFalse(bot.resume_entries(acknowledge_manual_halt=True)[0])
+            position.accounting_complete = True
+
+            del stop["stopPrice"]
+            self.assertFalse(bot.resume_entries(acknowledge_manual_halt=True)[0])
+            self.assertEqual(risk.entry_mode(), "EXIT_ONLY")
+            stop["stopPrice"] = ".04425"
+            stop["amount"] = "117"
+            self.assertFalse(bot.resume_entries(acknowledge_manual_halt=True)[0])
+            self.assertEqual(risk.entry_mode(), "EXIT_ONLY")
+            stop["amount"] = "118"
+            self.assertEqual(risk._halt_reason, reason)
+            success, message = bot.resume_entries(acknowledge_manual_halt=True)
+            self.assertTrue(success, message)
+            self.assertFalse(risk._is_halted)
+            self.assertEqual(risk.entry_mode(), "ACTIVE")
+            self.assertEqual(risk.open_positions["DOGE/USDT"].stop_order_id, "stop-doge")
+            self.assertEqual(risk.open_positions["DOGE/USDT"].amount, 118.0)
+            self.assertIn("BTC/USDT", risk.open_positions)
+            self.assertFalse(bot.exchange.cancel_order.called)
+            self.assertFalse(bot.exchange.place_native_stop_loss.called)
+            events = risk.store.list_events(event_type="manual_halt_review_acknowledged")
+            self.assertEqual(events[0]["details"]["verified_demo_partial_entry_symbol"], "DOGE/USDT")
+
     def test_exit_policy_mismatch_halt_can_only_be_reviewed_after_position_is_flat(self):
         with TemporaryDirectory() as persistence_dir:
             bot = object.__new__(TradingBot)
@@ -8262,6 +8324,24 @@ class TestDashboardAuthMiddleware(unittest.TestCase):
         risk._halt_reason = "Emergency stop failed; operator review required"
         self.assertFalse(WebDashboard._manual_resume_available(
             risk, [], account_available=True, exchange_reconciled=False, unresolved_orders=[]
+        ))
+
+    def test_partial_entry_review_button_requires_an_eligible_position_and_clean_account(self):
+        risk = SimpleNamespace(
+            _is_halted=True,
+            _halt_reason="Partial entry fill for DOGE/USDT was protected; manual review required",
+        )
+        positions = {"DOGE/USDT": {"route": "recovery"}}
+        account = dict(account_available=True, exchange_reconciled=True, unresolved_orders=[])
+        self.assertFalse(WebDashboard._manual_resume_available(risk, positions, **account))
+        account["partial_entry_review_symbol"] = "DOGE/USDT"
+        self.assertTrue(WebDashboard._manual_resume_available(risk, positions, **account))
+        self.assertEqual(WebDashboard._manual_resume_block_reason(risk, positions, **account), "")
+        self.assertFalse(WebDashboard._manual_resume_available(
+            risk, positions, **{**account, "exchange_reconciled": False}
+        ))
+        self.assertFalse(WebDashboard._manual_resume_available(
+            risk, positions, **{**account, "unresolved_orders": [{}]}
         ))
 
     def test_reconciled_order_intent_halt_offers_review_when_flat_or_manual_positions_are_clean(self):

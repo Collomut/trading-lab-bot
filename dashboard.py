@@ -1270,6 +1270,9 @@ class WebDashboard:
                 pos_dict["stop_protected"] = False
 
         unresolved_orders = risk.store.unresolved_orders()
+        partial_entry_review_symbol = (self.bot.protected_demo_partial_entry_review_symbol()
+                                       if risk._is_halted and risk._halt_reason.startswith("Partial entry fill for ")
+                                       else None)
         pending_sell_intents = [intent for intent in unresolved_orders
                                 if intent.get("state") in {"FILLED", "PARTIAL_CLOSED", "CANCELED", "REJECTED", "EXPIRED"}
                                 and intent.get("exchange_order_id")
@@ -1458,6 +1461,7 @@ class WebDashboard:
                 account_available=account_available,
                 exchange_reconciled=self.bot._last_reconciliation_ok,
                 unresolved_orders=unresolved_orders,
+                partial_entry_review_symbol=partial_entry_review_symbol,
             ),
             "unresolved_orders_count": len(unresolved_orders),
             "route_halts": risk.route_halts(),
@@ -1470,7 +1474,9 @@ class WebDashboard:
                 account_available=account_available,
                 exchange_reconciled=self.bot._last_reconciliation_ok,
                 unresolved_orders=unresolved_orders,
+                partial_entry_review_symbol=partial_entry_review_symbol,
             ),
+            "partial_entry_review_symbol": partial_entry_review_symbol,
             "manual_position_policy_recovery_available": bool(
                 risk._is_halted
                 and self._manual_policy_position_review(risk, positions)
@@ -2011,7 +2017,8 @@ class WebDashboard:
         )
 
     @staticmethod
-    def _manual_resume_available(risk, positions, *, account_available, exchange_reconciled, unresolved_orders):
+    def _manual_resume_available(risk, positions, *, account_available, exchange_reconciled, unresolved_orders,
+                                 partial_entry_review_symbol=None):
         """Expose review only when its guarded recovery conditions are met."""
         reason = getattr(risk, "_halt_reason", "")
         # A stop-fill review is specifically the guarded path for reconciling
@@ -2029,14 +2036,15 @@ class WebDashboard:
         return bool(
             getattr(risk, "_is_halted", False)
             and RiskManager.is_reviewed_clear_halt(reason)
-            and (not position_values or manual_policy_review or operator_positions_only)
+            and (not position_values or manual_policy_review or operator_positions_only or partial_entry_review_symbol)
             and not unresolved_orders
             and account_available
             and (exchange_reconciled or stop_review)
         )
 
     @staticmethod
-    def _manual_resume_block_reason(risk, positions, *, account_available, exchange_reconciled, unresolved_orders):
+    def _manual_resume_block_reason(risk, positions, *, account_available, exchange_reconciled, unresolved_orders,
+                                    partial_entry_review_symbol=None):
         """Explain which safety condition keeps operator review unavailable."""
         if not getattr(risk, "_is_halted", False):
             return ""
@@ -2050,6 +2058,8 @@ class WebDashboard:
         stop_review = reason.startswith("Exchange stop filled")
         if not exchange_reconciled and not stop_review:
             return "Binance account reconciliation has not passed. Select Reconcile orders only; it sends no order and keeps entries paused."
+        if partial_entry_review_symbol:
+            return ""
         position_values = positions.values() if isinstance(positions, dict) else positions
         position_values = list(position_values or [])
         operator_positions_only = bool(position_values) and all(

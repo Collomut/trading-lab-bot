@@ -853,18 +853,36 @@ class RiskManager:
         self.store.write_state("entry_mode", "EXIT_ONLY")
         self.store.append_event("mode_changed", {"mode": "EXIT_ONLY"})
 
+    def protected_partial_entry_review_symbol(self) -> str | None:
+        """Identify the sole bot position affected by a protected partial-entry halt."""
+        if not self._is_halted or not self._halt_reason.startswith("Partial entry fill for "):
+            return None
+        bot_positions = [pos for pos in self.open_positions.values() if pos.route != "manual_operator"]
+        if len(bot_positions) != 1:
+            return None
+        position = bot_positions[0]
+        if self._halt_reason != f"Partial entry fill for {position.symbol} was protected; manual review required":
+            return None
+        if (position.side != "long" or position.simulated or not position.accounting_complete or not position.order_id
+                or position.stop_policy != "exchange" or not position.stop_order_id
+                or not position.stop_client_order_id or not math.isfinite(position.amount) or position.amount <= 0
+                or position.stop_loss_price is None or not math.isfinite(position.stop_loss_price)
+                or position.stop_loss_price <= 0):
+            return None
+        return position.symbol
+
     def acknowledge_manual_halt_review(
         self, *, rolling_drawdown_rebase_equity: float | None = None,
         allow_operator_managed_positions: bool = False,
+        verified_demo_partial_entry_symbol: str | None = None,
     ) -> bool:
         """Clear a reviewed halt after the operator confirms the account is safe.
 
         Only halt reasons in REVIEWED_CLEAR_HALT_PREFIXES may be cleared here;
         state-integrity and other halts remain hard latches. Callers
         (resume_entries) must already have verified a clean, reconciled account
-        with no unresolved orders. Open positions may remain only when every
-        position is explicitly operator-managed; those positions retain their
-        selected exit policy and are not converted into bot-managed positions.
+        with no unresolved orders. A protected partial-entry position may
+        remain only after the caller verifies its stop on Binance Demo.
         """
         if not self._is_halted:
             return False
@@ -872,9 +890,12 @@ class RiskManager:
         if not self.is_reviewed_clear_halt(reason):
             return False
         if self.open_positions:
-            if not allow_operator_managed_positions or any(
-                    getattr(position, "route", "") != "manual_operator"
-                    for position in self.open_positions.values()):
+            manual_only = allow_operator_managed_positions and all(
+                    getattr(position, "route", "") == "manual_operator"
+                    for position in self.open_positions.values())
+            protected_partial_entry = (verified_demo_partial_entry_symbol is not None
+                and verified_demo_partial_entry_symbol == self.protected_partial_entry_review_symbol())
+            if not (manual_only or protected_partial_entry):
                 return False
         loss_limit_halt = reason.startswith(("Consecutive loss limit reached", "Consecutive loss limit persists"))
         rolling_drawdown_halt = self.is_rolling_drawdown_halt(reason)
@@ -914,6 +935,8 @@ class RiskManager:
                 "rolling_drawdown_peak_rebased": rolling_drawdown_halt,
                 "previous_rolling_peak_equity": previous_rolling_peak,
                 "rolling_peak_equity": self._rolling_peak_equity,
+                **({"verified_demo_partial_entry_symbol": verified_demo_partial_entry_symbol}
+                   if verified_demo_partial_entry_symbol else {}),
             })
             self._save_daily_state()
             return True
