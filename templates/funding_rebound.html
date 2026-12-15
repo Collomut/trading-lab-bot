@@ -30,6 +30,7 @@
     .funding-ahead { color:var(--chart-accent); font-weight:700; }
     .funding-scenario td span { display:block; }
     .funding-scenario td small { display:block; color:var(--muted); margin-top:2px; white-space:nowrap; }
+    #fund-entry-trim summary { cursor:pointer; font-weight:600; }
     @media (max-width:760px) {
       .funding-analysis-grid { grid-template-columns:1fr; }
       .funding-kpis { gap:8px; }
@@ -104,6 +105,16 @@
       </div>
     </section>
   </div>
+  <details class="card analytics-section" id="fund-entry-trim" hidden>
+    <summary>Wide Swings with smaller entries</summary>
+    <p class="help">Buys half the usual amount when the price at entry is at least 1% below the signal close.</p>
+    <p class="help" id="fund-entry-trim-period"></p>
+    <div class="analytics-table-wrap funding-scenario">
+      <table><thead><tr><th scope="col">Scenario</th><th scope="col">Smaller entries</th><th scope="col">Original Wide Swings</th></tr></thead>
+        <tbody id="fund-entry-trim-scenarios"></tbody></table>
+    </div>
+    <p class="help" id="fund-entry-trim-balances"></p>
+  </details>
   <section class="card analytics-section">
     <h2>Open paper positions</h2>
     <p id="fund-open-message" class="help">Waiting for paper account data.</p>
@@ -295,14 +306,14 @@ for (const button of chartButtons) {
 new ResizeObserver(drawHistory).observe($('fund-chart').parentElement);
 new MutationObserver(drawHistory).observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
 
-function showScenarios(data) {
+function showScenarios(data, target = 'fund-scenarios', roles = ['lead','comparison']) {
   const rows = scenarios.map(([id,name]) => {
     const row = document.createElement('tr');
     const title = document.createElement('th');
     title.scope = 'row';
     title.textContent = name;
     row.append(title);
-    for (const key of ['lead','comparison']) {
+    for (const key of roles) {
       const cell = document.createElement('td');
       const net = document.createElement('span');
       const risk = document.createElement('small');
@@ -314,7 +325,20 @@ function showScenarios(data) {
     }
     return row;
   });
-  $('fund-scenarios').replaceChildren(...rows);
+  $(target).replaceChildren(...rows);
+}
+
+function showEntryTrim(book) {
+  $('fund-entry-trim').hidden = !book;
+  if (!book) return;
+  const start = 'Start ' + localTime(book.start) + ' Kigali';
+  const through = book.state === 'waiting_for_first_hour' ? 'Waiting for the first completed hour.' :
+    (book.delayed ? 'Last available hour ends ' : 'Completed through ') + localTime(book.end) + ' Kigali.';
+  put('fund-entry-trim-period', start + ' · ' + through);
+  put('fund-entry-trim-balances', 'Standard paper balances · Smaller entries ' + amount(book.trimmed.balance) +
+    ' (' + book.trimmed.closes + ' closed) · Original Wide Swings ' + amount(book.wide_swing.balance) +
+    ' (' + book.wide_swing.closes + ' closed)');
+  showScenarios(book.scenarios, 'fund-entry-trim-scenarios', ['trimmed','wide_swing']);
 }
 
 function showStrengths(matched) {
@@ -421,8 +445,10 @@ async function refresh() {
     if (!response.ok) throw new Error('Paper statement unavailable');
     const data = await response.json();
     showMatched(data.active);
+    showEntryTrim(data.entry_trim);
   } catch {
     showMatched(null);
+    showEntryTrim(null);
   }
 }
 refresh();

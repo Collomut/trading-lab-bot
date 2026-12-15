@@ -7986,6 +7986,22 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertNotIn("original",result["wide_swing"])
         self.assertEqual(result["active"]["lead_name"],"Half-size")
         self.assertEqual(result["active"]["comparison"]["closed_net"],3.)
+        self.assertIsNone(result["entry_trim"])
+        trim_start = end - timedelta(hours=3)
+        status["funding_wide_entry_trim"] = {
+            "started_at": trim_start.isoformat(), "sample_hours": 3, "state": "ready", "fee_rate": .0025,
+            "standard": {"strategy": empty, "reference": win},
+            "severe": {"strategy": empty, "reference": win},
+        }
+        trim = funding_rebound(status,end)["entry_trim"]
+        self.assertEqual(trim["start"], trim_start.isoformat())
+        self.assertEqual(trim["trimmed"]["balance"], 10000.)
+        self.assertEqual(trim["wide_swing"]["balance"], 10003.)
+        self.assertEqual(trim["scenarios"]["severe"]["wide_swing"]["closed_net"], 3.)
+        status["funding_wide_entry_trim"]["sample_hours"] = 2
+        invalid = funding_rebound(status,end)
+        self.assertIsNone(invalid["entry_trim"])
+        self.assertEqual(invalid["active"]["comparison"]["closed_net"], 3.)
         status["funding_wide_swing"]["standard"]["history"] = [
             [int(wide_start.timestamp()*1000),10000.,0.,10000.,0.],
             [int(end.timestamp()*1000),10003.,.2,10000.,.0],

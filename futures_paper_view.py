@@ -193,8 +193,15 @@ def funding_rebound(status, now):
         wide_swing = funding_matched(status, now, "funding_wide_swing", ("wide_swing", "half_size"))
     except (KeyError, TypeError, ValueError):
         wide_swing = None
+    try:
+        entry_trim = funding_matched(status, now, "funding_wide_entry_trim", ("trimmed", "wide_swing"))
+    except (KeyError, TypeError, ValueError):
+        entry_trim = None
+    if entry_trim is not None:
+        entry_trim.pop("history")
     return {**window, **history, "matched": funding_matched(status, now), "wide_swing": wide_swing,
-            "active": active_funding_pair(wide_swing, status.get("funding_lineup", {}))}
+            "active": active_funding_pair(wide_swing, status.get("funding_lineup", {})),
+            "entry_trim": entry_trim}
 
 
 async def read_comparison(view=comparison):
