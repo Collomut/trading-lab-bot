@@ -4322,6 +4322,12 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         verified = bot._verified_fee_asset_deduction_since_baseline("BNB")
 
         self.assertEqual(verified, (Decimal("0.00064158"), ["btc-buy"]))
+        bot.risk_manager.store.list_order_intents.return_value = []
+        bot.risk_manager.store.list_trades.return_value = []
+        self.assertIsNone(bot._verified_fee_asset_deduction_since_baseline("BNB", require_applied_orders=True))
+        bot.risk_manager.store.list_order_intents.return_value = [{"applied": True, "state": "FILLED",
+            "symbol": "BTC/USDT", "exchange_order_id": "btc-buy", "filled": ".001"}]
+        self.assertEqual(bot._verified_fee_asset_deduction_since_baseline("BNB", require_applied_orders=True), verified)
         position.amount = 0.98026423
         self.assertIsNone(bot._verified_fee_asset_deduction_since_baseline("BNB"))
         position.amount = 0.98026425
@@ -4350,15 +4356,60 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             )
             baseline = {"BNB": "0.00005"}
 
-            adjusted, fee = bot._reconcile_verified_fee_asset_mismatch(
+            adjusted, fee, routine = bot._reconcile_verified_fee_asset_mismatch(
                 "BNB", Decimal("0.99995"), Decimal("1.00005"), baseline,
                 Decimal("1.0"), {"BNB": Decimal("0.00000001")}, [],
             )
 
             self.assertTrue(adjusted)
+            self.assertFalse(routine)
             self.assertEqual(fee, Decimal("0.0001"))
             self.assertEqual(bot.risk_manager.open_positions["BNB/USDT"].amount, 0.99995)
             bot.exchange.amount_to_precision.assert_not_called()
+
+    def test_exact_demo_fees_from_applied_orders_preserve_remaining_cost_basis(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(name="binance", paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BNB/USDT", "ADA/USDT"]),
+            )
+            risk = bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            store = risk.store
+            store.write_state("paper_environment", "demo")
+            store.write_state("baseline_asset_balances", {"BNB": ".0001", "ADA": "0"})
+            store.append_event("paper_environment_baselined", {"existing_baseline": False})
+            risk.open_position("BNB/USDT", 450., 1., order_id="bnb-buy", entry_fee_quote=.45,
+                               route="manual_operator", stop_policy="operator_no_stop")
+            risk.open_position("ADA/USDT", .133, 3628.6, order_id="ada-buy", route="trend",
+                               stop_loss_override=.1295, entry_fee_quote=.36)
+            risk.attach_exchange_stop("ADA/USDT", "ada-stop", "ada-stop-client")
+            store.create_order_intent("ada-client", "ADA/USDT", "buy", "3628.6", {})
+            store.update_order("ada-client", "SUBMITTED")
+            store.update_order("ada-client", "FILLED", exchange_order_id="ada-buy", filled="3628.6")
+            store.mark_order_applied("ada-client")
+            bot.exchange = Mock(is_fallback_simulated=False)
+            bot.exchange.exchange.precisionMode = 2
+            bot.exchange.exchange.market.return_value = {"precision": {"amount": 8}}
+            bot.exchange.amount_to_precision.return_value = "3628.6"
+            bot.exchange.price_to_precision.return_value = ".1295"
+            bot.exchange.fetch_account_snapshot.return_value = (
+                {"total": {"BNB": ".9993", "ADA": "3628.6", "USDT": "3900"}},
+                [{"id": "ada-stop", "clientOrderId": "ada-stop-client", "symbol": "ADA/USDT", "side": "sell",
+                  "amount": "3628.6", "filled": "0", "stopPrice": ".1295"}],
+            )
+            timestamp = int(datetime.now(timezone.utc).timestamp() * 1000) + 1000
+            fills = [{"id": "ada-fill", "order": "ada-buy", "symbol": "ADA/USDT", "side": "buy",
+                      "timestamp": timestamp, "amount": "3628.6", "fees": [{"currency": "BNB", "cost": ".0008"}]}]
+            bot.exchange.fetch_my_trades_since.side_effect = lambda symbol, *_: fills if symbol == "ADA/USDT" else []
+            self.assertTrue(bot._reconcile_exchange_state())
+            self.assertFalse(risk._is_halted)
+            position = risk.open_positions["BNB/USDT"]
+            self.assertTrue(position.accounting_complete)
+            self.assertAlmostEqual(position.amount, .9993)
+            self.assertAlmostEqual(position.entry_fee_quote, .45 * .9993)
+            self.assertTrue(store.list_events(1, event_type="verified_asset_fee_reconciled")[0]["details"]["routine_verified_fee"])
+            self.assertEqual(risk.open_positions["ADA/USDT"].stop_order_id, "ada-stop")
 
     def test_asset_fee_baseline_cutoff_ignores_untrusted_existing_baseline_marker(self):
         bot = object.__new__(TradingBot)
@@ -4844,6 +4895,81 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertAlmostEqual(bot.risk_manager.trade_history[-1].amount, 0.199998)
             self.assertFalse(bot.risk_manager.trade_history[-1].accounting_complete)
             bot.exchange.place_native_stop_loss.assert_not_called()
+
+    def test_demo_rounded_sell_books_dust_without_halt_only_for_exact_fills(self):
+        for filled, actual_remaining, routine in (("1.085", ".00068449", True),
+                                                   ("1.084", ".00168449", False),
+                                                   ("1.085", ".00070000", False)):
+            with self.subTest(filled=filled, remaining=actual_remaining), TemporaryDirectory() as persistence_dir:
+                bot = object.__new__(TradingBot)
+                bot.config = SimpleNamespace(
+                    exchange=SimpleNamespace(name="binance", paper_trading=True, paper_environment="demo"),
+                    strategy=SimpleNamespace(trading_pairs=["BNB/USDT"]),
+                )
+                bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+                risk, store = bot.risk_manager, bot.risk_manager.store
+                bot.trade_log_path = Path(persistence_dir) / "trades.jsonl"
+                store.write_state("paper_environment", "demo")
+                store.write_state("baseline_asset_balances", {"BNB": "0"})
+                risk.open_position("BNB/USDT", 442.60, 1.08568449, route="manual_operator",
+                                   stop_policy="operator_no_stop", entry_fee_quote=.36, order_id="bnb-buy")
+                store.create_order_intent("sell-client", "BNB/USDT", "sell", "1.08568449", {})
+                store.update_order("sell-client", "SUBMITTED")
+                store.update_order("sell-client", "PARTIAL_CLOSED", exchange_order_id="bnb-sell", filled=filled)
+                bot.exchange = Mock(is_fallback_simulated=False)
+                bot.exchange.exchange.precisionMode = 2
+                bot.exchange.exchange.market.return_value = {"precision": {"amount": 3}}
+                bot.exchange.amount_to_precision.return_value = "1.085"
+                bot.exchange.fetch_account_snapshot.return_value = ({"total": {"BNB": actual_remaining, "USDT": "3900"}}, [])
+                bot.exchange.get_market_limits.return_value = {"min_cost": "5"}
+                bot.exchange.get_current_price.return_value = 456.70
+                result = bot._recover_terminal_partial_sell("BNB/USDT", {
+                    "id": "bnb-sell", "status": "closed", "amount": "1.085", "filled": filled,
+                    "average": "456.70", "fees": [{"currency": "USDT", "cost": ".4955195"}],
+                }, "sell-client", 1.08568449)
+                if routine:
+                    self.assertTrue(result)
+                    self.assertFalse(risk._is_halted)
+                    self.assertTrue(risk.trade_history[-1].accounting_complete)
+                    self.assertEqual(store.unresolved_orders(), [])
+                    self.assertEqual(Decimal(store.read_state("baseline_asset_balances")["BNB"]), Decimal(actual_remaining))
+                    self.assertAlmostEqual(risk.trade_history[-1].pnl, (456.70-442.60)*1.085-.36*1.085/1.08568449-.4955195)
+                else:
+                    self.assertTrue(risk._is_halted)
+                    if actual_remaining == ".00070000":
+                        self.assertFalse(result)
+                        self.assertIn("BNB/USDT", risk.open_positions)
+                    else:
+                        self.assertTrue(result)
+                        self.assertFalse(risk.trade_history[-1].accounting_complete)
+                bot.exchange.place_market_sell.assert_not_called()
+
+    def test_demo_confirmed_native_stop_is_an_ordinary_exit(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(exchange=SimpleNamespace(name="binance", paper_trading=True, paper_environment="demo"),
+                                         strategy=SimpleNamespace(trading_pairs=["ADA/USDT"]))
+            risk = bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot.trade_log_path = Path(persistence_dir) / "trades.jsonl"
+            risk.store.write_state("paper_environment", "demo")
+            risk.store.write_state("baseline_asset_balances", {"ADA": "0"})
+            risk.open_position("ADA/USDT", .133, 3628.65, route="trend", order_id="ada-buy",
+                               stop_loss_override=.1295, entry_fee_quote=.36, exit_policy="ema72_signal")
+            risk.attach_exchange_stop("ADA/USDT", "ada-stop", "ada-stop-client")
+            bot.exchange = Mock(is_fallback_simulated=False)
+            bot.exchange.exchange.precisionMode = 2
+            bot.exchange.exchange.market.return_value = {"precision": {"amount": 1}}
+            bot.exchange.amount_to_precision.return_value = "3628.6"
+            bot.exchange.fetch_order.return_value = {"id": "ada-stop", "symbol": "ADA/USDT", "side": "sell",
+                "status": "closed", "amount": "3628.6", "filled": "3628.6", "average": ".1295",
+                "fees": [{"currency": "USDT", "cost": ".47"}]}
+            bot.exchange.fetch_account_snapshot.return_value = ({"total": {"ADA": ".05", "USDT": "3900"}}, [])
+            self.assertTrue(bot._reconcile_exchange_state())
+            self.assertFalse(risk._is_halted)
+            self.assertNotIn("ADA/USDT", risk.open_positions)
+            self.assertTrue(risk.trade_history[-1].accounting_complete)
+            self.assertEqual(Decimal(risk.store.read_state("baseline_asset_balances")["ADA"]), Decimal(".05"))
+            self.assertTrue(risk.store.list_events(1, event_type="protective_stop_filled")[0]["details"]["routine_confirmed_exit"])
 
     def test_saved_demo_sell_can_be_reconciled_without_sending_an_order(self):
         with TemporaryDirectory() as persistence_dir:
@@ -5332,10 +5458,10 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             balance = {"total": {"BNB": "1.08568449", "ADA": "3628.6", "USDT": "3900"}}
             bot.exchange.fetch_account_snapshot.return_value = (balance, [stop])
 
-            with patch.object(bot, "_verified_fee_asset_deduction_since_baseline", return_value=(Decimal(".00080731"), ["ada-entry"])):
+            with patch.object(bot, "_verified_fee_asset_deduction_since_baseline", side_effect=lambda asset, require_applied_orders=False: None if require_applied_orders else (Decimal(".00080731"), ["ada-entry"])):
                 self.assertFalse(bot._reconcile_exchange_state())
                 self.assertEqual(risk.open_positions["BNB/USDT"].amount, 1.08618475)
-            with patch.object(bot, "_verified_fee_asset_deduction_since_baseline", return_value=(Decimal(".00082591"), ["ada-entry", "doge-order"])):
+            with patch.object(bot, "_verified_fee_asset_deduction_since_baseline", side_effect=lambda asset, require_applied_orders=False: None if require_applied_orders else (Decimal(".00082591"), ["ada-entry", "doge-order"])):
                 self.assertTrue(bot._reconcile_exchange_state())
             self.assertAlmostEqual(risk.open_positions["BNB/USDT"].amount, 1.08568449)
             self.assertFalse(risk.open_positions["BNB/USDT"].accounting_complete)
@@ -5542,6 +5668,55 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertEqual(bot._submit_market_order.call_args.args[2], Decimal("12.5"))
             self.assertEqual(post_check.call_args.args[-1], 50.0)
             self.assertFalse(bot.risk_manager._is_halted)
+
+    def test_demo_terminal_partial_entry_needs_a_fresh_matching_stop(self):
+        for verified_trigger in (True, False):
+            with self.subTest(verified_trigger=verified_trigger), TemporaryDirectory() as persistence_dir:
+                bot = object.__new__(TradingBot)
+                bot.config = BotConfig(dashboard_token="test_token", post_only_entries=False)
+                bot.config.exchange.paper_trading = True
+                bot.config.exchange.paper_environment = "demo"
+                bot.config.strategy.name = "macro_donchian_ema72"
+                bot.config.strategy.trading_pairs = ["BTC/USDT"]
+                bot.config.risk = RiskConfig(max_risk_per_trade=0.5)
+                risk = bot.risk_manager = RiskManager(bot.config.risk, persistence_dir=persistence_dir)
+                store = risk.store
+                store.write_state("paper_environment", "demo")
+                store.write_state("baseline_asset_balances", {"BTC": "0"})
+                bot.exchange = Mock(is_fallback_simulated=False)
+                bot.exchange.get_usdt_balance.return_value = 10_000.0
+                bot.exchange.get_current_price.return_value = 100.0
+                bot.exchange.get_public_market_data_price.return_value = 100.0
+                bot.exchange.exchange.precisionMode = 2
+                bot.exchange.exchange.market.return_value = {"precision": {"amount": 8}}
+                bot.exchange.amount_to_precision.side_effect = lambda _, amount: str(amount)
+                bot.exchange.price_to_precision.side_effect = lambda _, price: str(price)
+                bot.exchange.get_market_limits.return_value = {"active": True, "min_cost": 10.0}
+                bot.exchange.get_order_book.return_value = {"bids": [[99.9, 100.0]], "asks": [[100.0, 100.0]]}
+                bot._has_correlated_open_position = Mock(return_value=(False, ""))
+                bot._bot_managed_equity = Mock(return_value=20_000.0)
+                bot._submit_market_order = Mock(return_value=({"id": "partial-buy", "status": "canceled", "filled": "5",
+                    "average": "100", "fees": [{"currency": "USDT", "cost": "0"}]}, "intent"))
+                store.create_order_intent("intent", "BTC/USDT", "buy", "12.5", {})
+                store.update_order("intent", "SUBMITTED")
+                store.update_order("intent", "PARTIAL_CLOSED", exchange_order_id="partial-buy", filled="5", average="100")
+                def attach(symbol, *args, **kwargs):
+                    risk.attach_exchange_stop(symbol, "btc-stop", "btc-stop-client")
+                    stop = {"id": "btc-stop", "clientOrderId": "btc-stop-client", "symbol": symbol,
+                            "side": "sell", "amount": "5", "filled": "0"}
+                    if verified_trigger:
+                        stop["stopPrice"] = str(risk.open_positions[symbol].stop_loss_price)
+                    bot.exchange.fetch_account_snapshot.return_value = ({"total": {"BTC": "5", "USDT": "9500"}}, [stop])
+                    return True
+                bot._place_and_persist_native_stop = Mock(side_effect=attach)
+                bot._log_trade = Mock()
+                bot.send_notification = Mock()
+                bot._handle_buy_signal(TradeSignal(Signal.BUY, "BTC/USDT", 0.85, "fixture", {
+                    "strategy": "macro_donchian_ema72", "atr": 2.0, "swing_low_5": 96.0,
+                }))
+                self.assertEqual(risk.open_positions["BTC/USDT"].amount, 5.)
+                self.assertEqual(risk._is_halted, not verified_trigger)
+                self.assertEqual(store.list_events(1, event_type="partial_entry_fill")[0]["details"]["routine_reconciliation"], verified_trigger)
 
     def test_signal_fill_divergence_halts_and_protects_position(self):
         with TemporaryDirectory() as persistence_dir:
