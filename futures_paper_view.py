@@ -168,7 +168,8 @@ def funding_matched(status, now, key="funding_cooldown", roles=("half_size", "or
 def active_funding_pair(wide, lineup):
     if wide is None:
         return None
-    promoted = lineup.get("state") == "promoted" and lineup.get("lead") == "wide_swing"
+    selected = lineup.get("selection") == "operator"
+    promoted = lineup.get("lead") == "wide_swing" and (selected or lineup.get("state") == "promoted")
     labels = {"wide_swing": "Wide Swings", "half_size": "Half-size"}
     lead, comparison = ("wide_swing", "half_size") if promoted else ("half_size", "wide_swing")
     history = wide["history"] if promoted else [[t,h,hd,w,wd] for t,w,wd,h,hd in wide["history"]]
@@ -179,7 +180,7 @@ def active_funding_pair(wide, lineup):
     return {**window, "lead": wide[lead], "comparison": wide[comparison],
             "lead_name": labels[lead], "comparison_name": labels[comparison],
             "history": history, "scenarios": scenarios,
-            "review": lineup.get("state", "waiting_for_trades"),
+            "review": lineup.get("state", "waiting_for_trades"), "selected": selected,
             "min_closed": lineup.get("min_closed", 3),
             "promoted_at": promotion.get("completed_through") if promoted else None}
 
@@ -205,7 +206,22 @@ def funding_rebound(status, now):
         market_risk = None
     if market_risk is not None:
         market_risk.pop("history")
+    try:
+        guard = funding_matched(status, now, "delay_guard", ("guard", "wide_swing"))
+        if guard is not None:
+            guard.pop("history")
+    except (KeyError, TypeError, ValueError):
+        guard = None
+    try:
+        main = funding_matched(status, now, "main_paper", ("lead", "comparison"))
+        if main is not None:
+            if wide_swing is None or main["start"] != wide_swing["start"] or main["lead"] != wide_swing["wide_swing"]:
+                raise ValueError("Main paper account differs from Wide Swings")
+            main.update(lead_name="Wide Swings", comparison_name="Trial replay", selected=True)
+    except (KeyError, TypeError, ValueError):
+        main = None
     return {**window, **history, "matched": funding_matched(status, now), "wide_swing": wide_swing,
+            "main": main, "delay_guard": guard,
             "active": active_funding_pair(wide_swing, status.get("funding_lineup", {})),
             "entry_trim": entry_trim, "market_risk": market_risk}
 

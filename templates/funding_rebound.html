@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Funding Rebound · Trading Lab</title>
+  <title>Wide Swings · Trading Lab</title>
   <link rel="stylesheet" href="/assets/app.css?v=m13">
   <script src="/assets/app.js?v=m13" defer></script>
   <style>
@@ -48,18 +48,23 @@
 <body>
 <!--PAPER_NAV-->
 <main class="container">
-  <header class="page-head"><div><h1>Funding Rebound</h1>
-    <p class="intro">Compare Funding Rebound’s spot paper strategies over matched trading hours.</p></div></header>
+  <header class="page-head"><div><div class="eyebrow">Funding Rebound · Main paper strategy</div><h1>Wide Swings</h1>
+    <p class="intro">Each simulated account starts with 10,000 USDT. The chart uses the same hours and costs for both.</p></div>
+    <div class="funding-controls" role="group" aria-label="Compare Wide Swings with">
+      <button type="button" data-pair="main" aria-pressed="true">Trial replay</button>
+      <button type="button" data-pair="active" aria-pressed="false">Half-size</button>
+    </div>
+  </header>
   <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
   <p class="help" id="fund-review"></p>
-  <p class="help"><a href="https://v1-profit-observer-production.up.railway.app/#funding-cooldown">Earlier runs in the paper observer</a></p>
+  <p class="help"><a href="/trial-paper">Trial Demo account and controls</a> · <span id="demo-closes">Checking automatic closes…</span></p>
   <section class="funding-kpis" aria-label="Matched paper results">
-    <div class="card funding-kpi"><h2>Booked net after fees · <span data-funding-role="lead">Half-size</span></h2><strong id="lead-closed-net">—</strong>
-      <p class="help"><span data-funding-role="comparison">Wide Swings</span> <span id="comparison-closed-net">—</span></p></div>
-    <div class="card funding-kpi"><h2>Largest drop from peak · <span data-funding-role="lead">Half-size</span></h2><strong id="lead-drawdown">—</strong>
-      <p class="help"><span data-funding-role="comparison">Wide Swings</span> <span id="comparison-drawdown">—</span></p></div>
-    <div class="card funding-kpi"><h2>Closed trades · <span data-funding-role="lead">Half-size</span></h2><strong id="lead-count">—</strong>
-      <p class="help"><span data-funding-role="comparison">Wide Swings</span> <span id="comparison-count">—</span></p></div>
+    <div class="card funding-kpi"><h2>Booked net after fees · <span data-funding-role="lead">Wide Swings</span></h2><strong id="lead-closed-net">—</strong>
+      <p class="help"><span data-funding-role="comparison">Trial replay</span> <span id="comparison-closed-net">—</span></p></div>
+    <div class="card funding-kpi"><h2>Largest drop from peak · <span data-funding-role="lead">Wide Swings</span></h2><strong id="lead-drawdown">—</strong>
+      <p class="help"><span data-funding-role="comparison">Trial replay</span> <span id="comparison-drawdown">—</span></p></div>
+    <div class="card funding-kpi"><h2>Closed trades · <span data-funding-role="lead">Wide Swings</span></h2><strong id="lead-count">—</strong>
+      <p class="help"><span data-funding-role="comparison">Trial replay</span> <span id="comparison-count">—</span></p></div>
   </section>
   <section class="card analytics-section" aria-labelledby="fund-chart-title">
     <div class="analytics-heading">
@@ -70,7 +75,7 @@
         <button type="button" data-funding-chart="drawdown" aria-pressed="false">Drawdown</button>
       </div>
     </div>
-    <div class="funding-legend"><span><i aria-hidden="true"></i><b data-funding-role="lead">Half-size</b> · Lead</span><span><i aria-hidden="true"></i><b data-funding-role="comparison">Wide Swings</b></span></div>
+    <div class="funding-legend"><span><i aria-hidden="true"></i><b data-funding-role="lead">Wide Swings</b> · Lead</span><span><i aria-hidden="true"></i><b data-funding-role="comparison">Trial replay</b></span></div>
     <div class="analytics-chart">
       <canvas id="fund-chart" tabindex="0" aria-label="Lead and comparison performance over the same hours"
               aria-describedby="fund-chart-readout" hidden></canvas>
@@ -83,7 +88,7 @@
       <h2 id="fund-trade-quality">Trade quality</h2>
       <p class="help" id="fund-strength-note">The comparison will show strengths as trades close.</p>
       <div class="analytics-table-wrap">
-        <table><thead><tr><th scope="col">Measure</th><th scope="col" data-funding-role="lead">Half-size</th><th scope="col" data-funding-role="comparison">Wide Swings</th></tr></thead>
+        <table><thead><tr><th scope="col">Measure</th><th scope="col" data-funding-role="lead">Wide Swings</th><th scope="col" data-funding-role="comparison">Trial replay</th></tr></thead>
           <tbody>
           <tr><th scope="row">Average after fees per trade</th><td id="lead-average">—</td><td id="comparison-average">—</td></tr>
           <tr><th scope="row">Winning trades</th><td id="lead-win">—</td><td id="comparison-win">—</td></tr>
@@ -99,13 +104,23 @@
       <h2 id="fund-scenario-title">Execution stress</h2>
       <p class="help">Each cell shows booked net after costs and the largest account drop.</p>
       <div class="analytics-table-wrap funding-scenario">
-        <table><thead><tr><th scope="col">Scenario</th><th scope="col" data-funding-role="lead">Half-size</th><th scope="col" data-funding-role="comparison">Wide Swings</th></tr></thead>
+        <table><thead><tr><th scope="col">Scenario</th><th scope="col" data-funding-role="lead">Wide Swings</th><th scope="col" data-funding-role="comparison">Trial replay</th></tr></thead>
           <tbody id="fund-scenarios"></tbody>
         </table>
       </div>
     </section>
   </div>
-  <details class="card analytics-section" id="fund-market-risk" open hidden>
+  <details class="card analytics-section" id="fund-delay-guard" hidden>
+    <summary>Delayed entries · Paper stress test</summary>
+    <p class="help">After a delay of at least two hours, the guard cuts orders to a quarter when the market is down at least 1% over 48 hours and the signal price has moved at least 0.25%. Standard fills use normal sizing.</p>
+    <p class="help" id="fund-delay-guard-period"></p>
+    <div class="analytics-table-wrap funding-scenario">
+      <table><thead><tr><th scope="col">Scenario</th><th scope="col">Delay guard</th><th scope="col">Wide Swings</th></tr></thead>
+        <tbody id="fund-delay-guard-scenarios"></tbody></table>
+    </div>
+    <p class="help" id="fund-delay-guard-balances"></p>
+  </details>
+  <details class="card analytics-section" id="fund-market-risk" hidden>
     <summary>Wide Swings market risk · Paper comparison</summary>
     <p class="help">Reduces new orders during a broad market decline and caps their size against the matched smaller-entry account.</p>
     <p class="help" id="fund-market-risk-period"></p>
@@ -178,7 +193,7 @@ const scenarios = [
   ['severe', 'Severe costs and 3-hour delay']
 ];
 const canvas = $('fund-chart');
-const roleNames = {lead:'Half-size', comparison:'Wide Swings'};
+const roleNames = {lead:'Wide Swings', comparison:'Trial replay'};
 let chartMode = 'value';
 let history = [];
 let selected = null;
@@ -432,7 +447,11 @@ function showMatched(matched) {
   const through = matched.delayed ? 'Last available hour ends ' : 'Completed through ';
   put('fund-period', matched.state === 'waiting_for_first_hour' ? period + ' · Awaiting the first completed hour. ' + costs :
     period + ' · ' + through + localTime(matched.end) + ' Kigali · ' + costs);
-  if (matched.promoted_at) {
+  if (matched.selected) {
+    put('fund-review', matched.comparison_name === 'Trial replay' ?
+      'Trial replay models the spot rules. The separate Demo ledger below counts verified automated entries and exits only.' :
+      'Wide Swings is the selected paper lead. Half-size runs alongside it.');
+  } else if (matched.promoted_at) {
     put('fund-review', 'Lead promoted on matched results through ' + localTime(matched.promoted_at) + ' Kigali.');
   } else {
     put('fund-review', matched.review === 'awaiting_edge' ?
@@ -448,16 +467,40 @@ function showMatched(matched) {
   showRows('closed', trades, trades.length === 0 ? 'No trades have closed in the matched paper accounts.' :
     total > trades.length ? 'Showing the latest closes from each account.' : '');
 }
+let statement = null;
+let pairKey = 'main';
+function renderPair() {
+  const pair = statement?.[pairKey];
+  showMatched(pair?.lead_name === 'Wide Swings' ? pair : null);
+  for (const button of document.querySelectorAll('[data-pair]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.pair === pairKey));
+  }
+}
+for (const button of document.querySelectorAll('[data-pair]')) {
+  button.addEventListener('click', () => {
+    pairKey = button.dataset.pair;
+    renderPair();
+  });
+}
 async function refresh() {
   try {
     const response = await fetch('/api/funding-rebound', {cache: 'no-store', signal: AbortSignal.timeout(15000)});
     if (!response.ok) throw new Error('Paper statement unavailable');
     const data = await response.json();
-    showMatched(data.active);
+    statement = data;
+    renderPair();
+    const demo = data.trial_demo;
+    put('demo-closes', demo ? demo.closes + ' fully automatic closes · ' + booked(demo.closed_net) + ' after fees' +
+      (demo.assisted ? ' · ' + demo.assisted + ' manual or unclassified exits excluded' : '') +
+      (demo.unverified ? ' · ' + demo.unverified + ' awaiting fee verification' : '') : 'Demo comparison unavailable.');
+    showExtraComparison(data.delay_guard, 'fund-delay-guard', ['guard','wide_swing'], ['Delay guard','Wide Swings']);
     showExtraComparison(data.market_risk, 'fund-market-risk', ['market_risk','trimmed'], ['Market risk','Smaller entries']);
     showExtraComparison(data.entry_trim, 'fund-entry-trim', ['trimmed','wide_swing'], ['Smaller entries','Original Wide Swings']);
   } catch {
-    showMatched(null);
+    statement = null;
+    renderPair();
+    put('demo-closes', 'Demo comparison unavailable.');
+    showExtraComparison(null, 'fund-delay-guard');
     showExtraComparison(null, 'fund-market-risk');
     showExtraComparison(null, 'fund-entry-trim');
   }

@@ -7988,6 +7988,9 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             viewer = _run_immediate_async_handler(dashboard_auth(viewer_request, self.dashboard.handle_index))
         self.assertIn('href="/live" data-live-switch', owner.text)
         self.assertIn('href="/analytics"', owner.text)
+        self.assertIn('data-pair="main"', owner.text)
+        self.assertIn('href="/trial-paper"', owner.text)
+        self.assertNotIn('data-pair="main"', viewer.text)
         self.assertNotIn('href="/live"', viewer.text)
         self.assertNotIn('href="/analytics"', viewer.text)
 
@@ -8111,13 +8114,27 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
     def test_paper_destinations_are_direct_and_role_scoped(self):
         from dashboard import _paper_navigation
         shared = {"/", "/strategy", "/logs", "/terms", "/logout"}
-        private = {"/positions", "/history", "/analytics", "/trade-desk", "/experiments",
+        private = {"/positions", "/history", "/analytics", "/trade-desk", "/experiments", "/trial-paper",
                    "/futures-paper", "/funding-rebound", "/live"}
         for role, expected in (("viewer", shared), ("operator", shared | private)):
             nav = _paper_navigation("strategy.html", role)
             self.assertNotIn("<details", nav)
             self.assertEqual(set(re.findall(r'href="([^"]+)"', nav)), expected)
             self.assertIn('aria-current="page" href="/strategy"', nav)
+
+    def test_trial_comparison_excludes_manual_and_unverified_closes(self):
+        from dashboard import _trial_automatic_closes
+
+        window = {"start":"2026-12-14T13:00:00+02:00", "end":"2026-12-19T15:00:00+02:00"}
+        sale = {"action":"SELL", "route":"macro_donchian_ema72", "reason":"EMA72 exit",
+                "entry_time":"2026-12-15T10:00:00+00:00", "timestamp":"2026-12-16T12:00:00+00:00",
+                "pnl":3.25, "fee":0.25}
+        trades = [sale, dict(sale, route="manual_operator"), dict(sale, reason="Manual Demo exit"),
+                  dict(sale, reason="Closed manually on Binance Demo"), dict(sale, accounting_complete=False),
+                  dict(sale, entry_time="2026-12-14T10:59:59+00:00"),
+                  dict(sale, timestamp="2026-12-19T13:00:01+00:00")]
+        self.assertEqual(_trial_automatic_closes(trades,window),
+                         {"closes":1, "closed_net":3.25, "assisted":2, "unverified":1})
 
     def test_funding_rebound_shows_booked_and_open_results_separately(self):
         from futures_paper_view import funding_rebound
@@ -8240,6 +8257,17 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertEqual(result["wide_swing"]["scenarios"]["delayed"]["wide_swing"]["closes"],1)
         self.assertNotIn("original",result["wide_swing"])
         self.assertEqual(result["active"]["lead_name"],"Half-size")
+        status["main_paper"] = dict(status["funding_wide_swing"])
+        status["delay_guard"] = dict(status["funding_wide_swing"])
+        status["funding_lineup"] = {"lead":"wide_swing","selection":"operator","state":"waiting_for_trades"}
+        selected = funding_rebound(status,end)
+        self.assertEqual(selected["active"]["lead_name"],"Wide Swings")
+        self.assertEqual(selected["main"]["comparison_name"],"Trial replay")
+        self.assertEqual(selected["main"]["lead"],selected["active"]["lead"])
+        self.assertEqual(selected["delay_guard"]["guard"]["closes"],1)
+        status["main_paper"]["standard"] = {"strategy":empty,"reference":win}
+        self.assertIsNone(funding_rebound(status,end)["main"])
+        del status["funding_lineup"]
         self.assertEqual(result["active"]["comparison"]["closed_net"],3.)
         self.assertIsNone(result["entry_trim"])
         trim_start = end - timedelta(hours=3)

@@ -496,6 +496,8 @@ def dashboard_bind_host():
 def _paper_navigation(filename, role):
     def link(path, title):
         page = path.strip("/").replace("-", "_") or "overview"
+        if page == "trial_paper":
+            page = "overview"
         if page == "terms":
             page = "glossary"
         attrs = 'class="nav-link active" aria-current="page"' if filename == page + ".html" else 'class="nav-link"'
@@ -504,7 +506,8 @@ def _paper_navigation(filename, role):
     destinations = [("/", "Overview")]
     live = ""
     if role == "operator":
-        destinations += [("/futures-paper", "Futures Paper"), ("/funding-rebound", "Funding Rebound"), ("/positions", "Positions"),
+        destinations = [("/funding-rebound", "Wide Swings"), ("/trial-paper", "Trial paper"),
+                         ("/futures-paper", "Futures Paper"), ("/positions", "Positions"),
                          ("/trade-desk", "Trade desk"), ("/history", "Trade history"),
                          ("/analytics", "Analytics")]
         live = '<a class="nav-link workspace-switch" href="/live" data-live-switch>Live workspace</a>'
@@ -518,6 +521,29 @@ def _paper_navigation(filename, role):
       <div class="paper-utilities">{live}<a class="session-logout" href="/logout">Log out</a>
       <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode"><span aria-hidden="true">◐</span><span data-theme-label>Dark mode</span></button>
       </div></div></nav>'''
+
+
+def _trial_automatic_closes(trades, book):
+    """Verified Trial Demo trades opened and closed automatically within the paper window."""
+    start, end = (datetime.fromisoformat(book[key]) for key in ("start", "end"))
+    routes = {"macro_donchian_ema72", "macro_trend_pullback", "downtrend_rsi_recovery_testnet"}
+    automatic = []
+    assisted = 0
+    for trade in normalize_trade_records(trades):
+        if trade.get("action") != "SELL" or trade.get("route") not in routes:
+            continue
+        opened = datetime.fromisoformat(trade["entry_time"])
+        closed = datetime.fromisoformat(trade["timestamp"])
+        if not start <= opened <= closed <= end:
+            continue
+        reason = str(trade.get("reason") or "").strip().lower()
+        if not reason or "manual" in reason:
+            assisted += 1
+            continue
+        automatic.append(trade)
+    rows, incomplete = _closed_trade_rows(automatic)
+    return {"closes": len(rows), "closed_net": sum(t["net_pnl"] for t in rows),
+            "assisted": assisted, "unverified": incomplete}
 
 
 def _closed_trade_rows(trades):
@@ -583,6 +609,7 @@ class WebDashboard:
 
     def _setup_routes(self):
         self.app.router.add_get('/', self.handle_index)
+        self.app.router.add_get('/trial-paper', self.handle_trial_paper)
         self.app.router.add_get('/live', self.handle_live_workspace)
         self.app.router.add_get('/live/{view:trade-desk|positions|orders|activity|account}', self.handle_live_workspace)
         self.app.router.add_get('/api/live/status', self.handle_live_status)
@@ -675,6 +702,15 @@ class WebDashboard:
             data = await read_comparison(view)
         except (ClientError, TimeoutError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
             return web.json_response({"error": "Paper comparison unavailable"}, status=503, headers=headers)
+        if view is funding_rebound and data.get("main"):
+            data["trial_demo"] = None
+            try:
+                exchange = self.config.exchange
+                if exchange.paper_trading and exchange.paper_environment == "demo":
+                    trades = await asyncio.to_thread(self.bot.risk_manager.store.list_trades, 20000)
+                    data["trial_demo"] = _trial_automatic_closes(trades, data["main"])
+            except Exception:
+                logger.exception("Trial Demo comparison unavailable")
         return web.json_response(data, headers=headers)
 
     async def handle_trade_desk(self, request):
@@ -1146,6 +1182,11 @@ class WebDashboard:
 
     async def handle_index(self, request):
         """Serve the HTML dashboard."""
+        if request.get("dashboard_role") == "operator":
+            return await self.handle_funding_rebound(request)
+        return await self.handle_trial_paper(request)
+
+    async def handle_trial_paper(self, request):
         return await self._serve_page("overview.html", request)
 
     async def _get_current_status(self) -> dict:
