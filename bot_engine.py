@@ -1617,7 +1617,14 @@ class TradingBot:
         self, asset, reported, expected, baseline, local, tolerances, open_orders,
     ) -> tuple[bool, Decimal | None]:
         """Apply an exactly fill-proven third-asset fee debit without hiding other balance drift."""
-        if open_orders or self.risk_manager.store.unresolved_orders():
+        if self.risk_manager.store.unresolved_orders():
+            return False, None
+        # Full account reconciliation has already matched every open order
+        # against a tracked protective stop. A Demo stop for another asset
+        # does not prevent correcting an exactly proven fee debit.
+        if open_orders and (
+                not self.config.exchange.paper_trading or self.config.exchange.paper_environment != "demo"
+                or any(str(order.get("symbol") or "").split("/", 1)[0] == asset for order in open_orders)):
             return False, None
         verified = self._verified_fee_asset_deduction_since_baseline(asset)
         if not verified:
@@ -1625,7 +1632,8 @@ class TradingBot:
         fee_amount, order_ids = verified
         shortfall = expected - reported
         if (not shortfall.is_finite() or shortfall <= 0
-                or abs(shortfall - fee_amount) > tolerances[asset]):
+                or abs(shortfall - fee_amount) > (min(tolerances[asset], Decimal("0.00000001"))
+                                                  if open_orders else tolerances[asset])):
             return False, fee_amount
         try:
             baseline_before = Decimal(str(baseline.get(asset, "0")))
@@ -1982,6 +1990,7 @@ class TradingBot:
         allow_demo_reset_rebaseline: bool = False,
         demo_balance_review_asset: str | None = None,
         require_protective_stop_for: str | None = None,
+        require_verified_stops: tuple[str, ...] = (),
     ) -> bool:
         """Block all order activity until authenticated account state matches local state."""
         try:
@@ -2194,7 +2203,7 @@ class TradingBot:
                     order.get("stopPrice"), order.get("triggerPrice"), order.get("stopLossPrice"),
                     order_info.get("stopPrice"), order_info.get("triggerPrice"),
                 ) if value not in (None, "")), None)
-                if symbol == require_protective_stop_for and trigger_value is None:
+                if (symbol == require_protective_stop_for or symbol in require_verified_stops) and trigger_value is None:
                     raise ValueError(f"protective stop trigger could not be verified for {symbol}")
                 if trigger_value is not None:
                     try:
@@ -2415,9 +2424,10 @@ class TradingBot:
             self.risk_manager.resume_after_reconciliation()
             if verified_fee_adjustment_applied:
                 self.risk_manager.set_exit_only()
-                self.risk_manager.halt(
-                    "Verified Binance fee asset balance reconciled; operator review required before resuming"
-                )
+                if not self.risk_manager._is_halted:
+                    self.risk_manager.halt(
+                        "Verified Binance fee asset balance reconciled; operator review required before resuming"
+                    )
             return True
         except Exception as exc:
             self._last_reconciliation_ok = False
@@ -4974,6 +4984,13 @@ class TradingBot:
             return symbol
         return None
 
+    def protected_demo_fee_review_symbols(self) -> tuple[str, ...]:
+        config = self.config.exchange
+        if (config.name == "binance" and config.paper_trading and config.paper_environment == "demo"
+                and not self._simulated_wallet_active()):
+            return self.risk_manager.protected_fee_review_symbols()
+        return ()
+
     def resume_entries(self, acknowledge_manual_halt: bool = False) -> tuple[bool, str]:
         """Resume a deliberate entry pause only after a fresh clean account reconciliation."""
         if not self._cycle_lock.acquire(timeout=10):
@@ -4991,6 +5008,9 @@ class TradingBot:
             allow_operator_managed_positions = reviewable_halt and operator_managed_positions_only
             partial_entry_symbol = (self.protected_demo_partial_entry_review_symbol()
                                     if acknowledge_manual_halt and reviewable_halt else None)
+            fee_review_symbols = (self.protected_demo_fee_review_symbols()
+                                  if acknowledge_manual_halt and reviewable_halt
+                                  and halt_reason.startswith("Verified Binance fee asset balance reconciled") else ())
             pending_unbaselined_stop = self._pending_unbaselined_stop_review()
             if self.risk_manager._is_halted and pending_unbaselined_stop:
                 reviewable_halt = True
@@ -4998,21 +5018,25 @@ class TradingBot:
                 return False, "New entries are not paused."
             if acknowledge_manual_halt and reviewable_halt and (
                     (self.risk_manager.open_positions
-                     and not (allow_operator_managed_positions or partial_entry_symbol))
+                     and not (allow_operator_managed_positions or partial_entry_symbol or fee_review_symbols))
                     or self.risk_manager.store.unresolved_orders()):
                 return False, "Manual recovery is blocked while positions or unresolved orders remain. Inspect the configured Demo account."
             review_options = {
                 "allow_manual_review_rebaseline": bool(
-                    acknowledge_manual_halt and reviewable_halt and not partial_entry_symbol
+                    acknowledge_manual_halt and reviewable_halt and not partial_entry_symbol and not fee_review_symbols
                 ),
             }
             if partial_entry_symbol:
                 review_options["require_protective_stop_for"] = partial_entry_symbol
+            if fee_review_symbols:
+                review_options["require_verified_stops"] = fee_review_symbols
             if not self._reconcile_exchange_state(**review_options):
                 detail = self._last_account_error or self.risk_manager._halt_reason
                 return False, f"Cannot resume: account reconciliation failed. {detail}"
             if partial_entry_symbol and self.protected_demo_partial_entry_review_symbol() != partial_entry_symbol:
                 return False, "The Demo position or halt changed during reconciliation. Refresh and review the account again."
+            if fee_review_symbols and self.protected_demo_fee_review_symbols() != fee_review_symbols:
+                return False, "The Demo fee review or protected positions changed. Refresh and review again."
             rolling_rebase_equity = None
             if (acknowledge_manual_halt and reviewable_halt
                     and self.risk_manager._is_halted
@@ -5028,13 +5052,14 @@ class TradingBot:
                 if not (acknowledge_manual_halt and reviewable_halt):
                     return False, f"Cannot resume while a safety halt is active: {self.risk_manager._halt_reason}"
                 if ((self.risk_manager.open_positions
-                     and not (allow_operator_managed_positions or partial_entry_symbol))
+                     and not (allow_operator_managed_positions or partial_entry_symbol or fee_review_symbols))
                         or self.risk_manager.store.unresolved_orders()):
                     return False, "Manual recovery is blocked while positions or unresolved orders remain. Inspect the Testnet account."
                 if not self.risk_manager.acknowledge_manual_halt_review(
                         rolling_drawdown_rebase_equity=rolling_rebase_equity,
                         allow_operator_managed_positions=allow_operator_managed_positions,
-                        verified_demo_partial_entry_symbol=partial_entry_symbol):
+                        verified_demo_partial_entry_symbol=partial_entry_symbol,
+                        verified_demo_fee_review_symbols=fee_review_symbols):
                     return False, "The safety-halt review could not be saved; trading remains halted."
             self.risk_manager.store.write_state("entry_mode", "ACTIVE")
             self.risk_manager.store.append_event("mode_changed", {"mode": "ACTIVE", "source": "operator_resume"})

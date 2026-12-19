@@ -1208,6 +1208,7 @@ async function refreshStatus() {
     action.dataset.manualPositionRecovery = d.manual_position_policy_recovery_available ? '1' : '0';
     action.dataset.manualOperatorPositions = d.manual_operator_positions_present ? '1' : '0';
     action.dataset.partialEntryReviewSymbol = d.partial_entry_review_symbol || '';
+    action.dataset.feeReviewSymbols = (d.fee_review_symbols || []).join(', ');
     action.dataset.intent = (paused || manualResume) ? 'resume' : 'pause';
     action.disabled = haltLocked || (paused && !d.resume_available && !manualResume);
 
@@ -1314,8 +1315,11 @@ $('entry-control').addEventListener('click', async () => {
   const manualPositionRecovery = $('entry-control').dataset.manualPositionRecovery === '1';
   const manualOperatorPositions = $('entry-control').dataset.manualOperatorPositions === '1';
   const partialEntryReviewSymbol = $('entry-control').dataset.partialEntryReviewSymbol;
+  const feeReviewSymbols = $('entry-control').dataset.feeReviewSymbols;
   const reviewText = partialEntryReviewSymbol
     ? `Review the partial fill for ${partialEntryReviewSymbol}. Trial will recheck balances and the protective stop before resuming new Demo entries. The existing position stays open.`
+    : feeReviewSymbols
+    ? `Review the verified Demo commissions. Trial will recheck balances and protective stops for ${feeReviewSymbols} before resuming new entries.`
     : manualOperatorPositions
     ? 'Review Binance Demo. Manual positions stay open with current stop settings.\nNo order is sent. New bot entries resume after checks pass.'
     : manualPositionRecovery

@@ -5304,6 +5304,56 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             events = risk.store.list_events(event_type="manual_halt_review_acknowledged")
             self.assertEqual(events[0]["details"]["verified_demo_partial_entry_symbol"], "DOGE/USDT")
 
+    def test_demo_verified_fee_recovery_preserves_another_assets_protective_stop(self):
+        with TemporaryDirectory() as persistence_dir:
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(
+                exchange=SimpleNamespace(name="binance", paper_trading=True, paper_environment="demo"),
+                strategy=SimpleNamespace(trading_pairs=["BNB/USDT", "ADA/USDT"]),
+            )
+            risk = bot.risk_manager = RiskManager(RiskConfig(), persistence_dir=persistence_dir)
+            bot._cycle_lock = threading.Lock()
+            bot._last_account_error = ""
+            bot._last_reconciliation_ok = False
+            risk.store.write_state("paper_environment", "demo")
+            risk.store.write_state("baseline_asset_balances", {"BNB": "0.00032565", "ADA": "0"})
+            risk.open_position("BNB/USDT", 442.60, 1.08618475, route="manual_operator", stop_policy="operator_no_stop")
+            risk.open_position("ADA/USDT", .1329, 3628.6, order_id="ada-entry", route="macro_donchian_ema72",
+                               stop_loss_override=.1295, entry_fee_quote=.36)
+            risk.attach_exchange_stop("ADA/USDT", "ada-stop", "ada-stop-client")
+            risk.halt("Exchange reconciliation failed: balance mismatch for configured asset BNB")
+            bot.exchange = Mock(is_fallback_simulated=False)
+            bot.exchange.exchange.precisionMode = 2
+            bot.exchange.exchange.market.return_value = {"precision": {"amount": 8}}
+            bot.exchange.amount_to_precision.return_value = "3628.6"
+            bot.exchange.price_to_precision.return_value = ".1295"
+            stop = {"id": "ada-stop", "clientOrderId": "ada-stop-client", "symbol": "ADA/USDT",
+                    "side": "sell", "amount": "3628.6", "filled": "0", "stopPrice": ".1295"}
+            balance = {"total": {"BNB": "1.08568449", "ADA": "3628.6", "USDT": "3900"}}
+            bot.exchange.fetch_account_snapshot.return_value = (balance, [stop])
+
+            with patch.object(bot, "_verified_fee_asset_deduction_since_baseline", return_value=(Decimal(".00080731"), ["ada-entry"])):
+                self.assertFalse(bot._reconcile_exchange_state())
+                self.assertEqual(risk.open_positions["BNB/USDT"].amount, 1.08618475)
+            with patch.object(bot, "_verified_fee_asset_deduction_since_baseline", return_value=(Decimal(".00082591"), ["ada-entry", "doge-order"])):
+                self.assertTrue(bot._reconcile_exchange_state())
+            self.assertAlmostEqual(risk.open_positions["BNB/USDT"].amount, 1.08568449)
+            self.assertFalse(risk.open_positions["BNB/USDT"].accounting_complete)
+            self.assertEqual(risk.open_positions["ADA/USDT"].stop_order_id, "ada-stop")
+            self.assertEqual(risk.entry_mode(), "EXIT_ONLY")
+            self.assertEqual(bot.protected_demo_fee_review_symbols(), ("ADA/USDT",))
+            self.assertFalse(bot.resume_entries()[0])
+            stop.pop("stopPrice")
+            self.assertFalse(bot.resume_entries(acknowledge_manual_halt=True)[0])
+            stop["stopPrice"] = ".1295"
+            success, message = bot.resume_entries(acknowledge_manual_halt=True)
+            self.assertTrue(success, message)
+            self.assertFalse(risk._is_halted)
+            self.assertEqual(risk.entry_mode(), "ACTIVE")
+            self.assertEqual(risk.open_positions["ADA/USDT"].amount, 3628.6)
+            self.assertFalse(bot.exchange.cancel_order.called)
+            self.assertFalse(bot.exchange.place_market_sell.called)
+
     def test_exit_policy_mismatch_halt_can_only_be_reviewed_after_position_is_flat(self):
         with TemporaryDirectory() as persistence_dir:
             bot = object.__new__(TradingBot)

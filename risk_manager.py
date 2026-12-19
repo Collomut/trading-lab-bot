@@ -863,18 +863,32 @@ class RiskManager:
         position = bot_positions[0]
         if self._halt_reason != f"Partial entry fill for {position.symbol} was protected; manual review required":
             return None
-        if (position.side != "long" or position.simulated or not position.accounting_complete or not position.order_id
-                or position.stop_policy != "exchange" or not position.stop_order_id
-                or not position.stop_client_order_id or not math.isfinite(position.amount) or position.amount <= 0
-                or position.stop_loss_price is None or not math.isfinite(position.stop_loss_price)
-                or position.stop_loss_price <= 0):
+        if not self._protected_review_position(position):
             return None
         return position.symbol
+
+    @staticmethod
+    def _protected_review_position(position) -> bool:
+        return bool(position.side == "long" and not position.simulated and position.accounting_complete
+                    and position.order_id and position.stop_policy == "exchange" and position.stop_order_id
+                    and position.stop_client_order_id and math.isfinite(position.amount) and position.amount > 0
+                    and position.stop_loss_price is not None and math.isfinite(position.stop_loss_price)
+                    and position.stop_loss_price > 0)
+
+    def protected_fee_review_symbols(self) -> tuple[str, ...]:
+        if (not self._is_halted or self._halt_reason !=
+                "Verified Binance fee asset balance reconciled; operator review required before resuming"):
+            return ()
+        positions = [pos for pos in self.open_positions.values() if pos.route != "manual_operator"]
+        if not all(self._protected_review_position(pos) for pos in positions):
+            return ()
+        return tuple(sorted(pos.symbol for pos in positions))
 
     def acknowledge_manual_halt_review(
         self, *, rolling_drawdown_rebase_equity: float | None = None,
         allow_operator_managed_positions: bool = False,
         verified_demo_partial_entry_symbol: str | None = None,
+        verified_demo_fee_review_symbols: tuple[str, ...] = (),
     ) -> bool:
         """Clear a reviewed halt after the operator confirms the account is safe.
 
@@ -895,7 +909,9 @@ class RiskManager:
                     for position in self.open_positions.values())
             protected_partial_entry = (verified_demo_partial_entry_symbol is not None
                 and verified_demo_partial_entry_symbol == self.protected_partial_entry_review_symbol())
-            if not (manual_only or protected_partial_entry):
+            protected_fee_review = (bool(verified_demo_fee_review_symbols)
+                and verified_demo_fee_review_symbols == self.protected_fee_review_symbols())
+            if not (manual_only or protected_partial_entry or protected_fee_review):
                 return False
         loss_limit_halt = reason.startswith(("Consecutive loss limit reached", "Consecutive loss limit persists"))
         rolling_drawdown_halt = self.is_rolling_drawdown_halt(reason)
@@ -937,6 +953,8 @@ class RiskManager:
                 "rolling_peak_equity": self._rolling_peak_equity,
                 **({"verified_demo_partial_entry_symbol": verified_demo_partial_entry_symbol}
                    if verified_demo_partial_entry_symbol else {}),
+                **({"verified_demo_fee_review_symbols": verified_demo_fee_review_symbols}
+                   if verified_demo_fee_review_symbols else {}),
             })
             self._save_daily_state()
             return True
