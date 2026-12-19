@@ -30,7 +30,7 @@
     .funding-ahead { color:var(--chart-accent); font-weight:700; }
     .funding-scenario td span { display:block; }
     .funding-scenario td small { display:block; color:var(--muted); margin-top:2px; white-space:nowrap; }
-    #fund-entry-trim summary { cursor:pointer; font-weight:600; }
+    #fund-entry-trim summary, #fund-market-risk summary { cursor:pointer; font-weight:600; }
     @media (max-width:760px) {
       .funding-analysis-grid { grid-template-columns:1fr; }
       .funding-kpis { gap:8px; }
@@ -105,6 +105,16 @@
       </div>
     </section>
   </div>
+  <details class="card analytics-section" id="fund-market-risk" open hidden>
+    <summary>Wide Swings market risk · Paper comparison</summary>
+    <p class="help">Reduces new orders during a broad market decline and caps their size against the matched smaller-entry account.</p>
+    <p class="help" id="fund-market-risk-period"></p>
+    <div class="analytics-table-wrap funding-scenario">
+      <table><thead><tr><th scope="col">Scenario</th><th scope="col">Market risk</th><th scope="col">Smaller entries</th></tr></thead>
+        <tbody id="fund-market-risk-scenarios"></tbody></table>
+    </div>
+    <p class="help" id="fund-market-risk-balances"></p>
+  </details>
   <details class="card analytics-section" id="fund-entry-trim" hidden>
     <summary>Wide Swings with smaller entries</summary>
     <p class="help">Buys half the usual amount when the price at entry is at least 1% below the signal close.</p>
@@ -328,17 +338,16 @@ function showScenarios(data, target = 'fund-scenarios', roles = ['lead','compari
   $(target).replaceChildren(...rows);
 }
 
-function showEntryTrim(book) {
-  $('fund-entry-trim').hidden = !book;
+function showExtraComparison(book, id, roles, names) {
+  $(id).hidden = !book;
   if (!book) return;
   const start = 'Start ' + localTime(book.start) + ' Kigali';
   const through = book.state === 'waiting_for_first_hour' ? 'Waiting for the first completed hour.' :
     (book.delayed ? 'Last available hour ends ' : 'Completed through ') + localTime(book.end) + ' Kigali.';
-  put('fund-entry-trim-period', start + ' · ' + through);
-  put('fund-entry-trim-balances', 'Standard paper balances · Smaller entries ' + amount(book.trimmed.balance) +
-    ' (' + book.trimmed.closes + ' closed) · Original Wide Swings ' + amount(book.wide_swing.balance) +
-    ' (' + book.wide_swing.closes + ' closed)');
-  showScenarios(book.scenarios, 'fund-entry-trim-scenarios', ['trimmed','wide_swing']);
+  put(id + '-period', start + ' · ' + through);
+  put(id + '-balances', 'Standard paper balances · ' + roles.map((role, i) =>
+    names[i] + ' ' + amount(book[role].balance) + ' (' + book[role].closes + ' closed)').join(' · '));
+  showScenarios(book.scenarios, id + '-scenarios', roles);
 }
 
 function showStrengths(matched) {
@@ -445,10 +454,12 @@ async function refresh() {
     if (!response.ok) throw new Error('Paper statement unavailable');
     const data = await response.json();
     showMatched(data.active);
-    showEntryTrim(data.entry_trim);
+    showExtraComparison(data.market_risk, 'fund-market-risk', ['market_risk','trimmed'], ['Market risk','Smaller entries']);
+    showExtraComparison(data.entry_trim, 'fund-entry-trim', ['trimmed','wide_swing'], ['Smaller entries','Original Wide Swings']);
   } catch {
     showMatched(null);
-    showEntryTrim(null);
+    showExtraComparison(null, 'fund-market-risk');
+    showExtraComparison(null, 'fund-entry-trim');
   }
 }
 refresh();

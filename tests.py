@@ -8253,6 +8253,22 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertEqual(trim["trimmed"]["balance"], 10000.)
         self.assertEqual(trim["wide_swing"]["balance"], 10003.)
         self.assertEqual(trim["scenarios"]["severe"]["wide_swing"]["closed_net"], 3.)
+        self.assertIsNone(funding_rebound(status,end)["market_risk"])
+        market_start = end - timedelta(hours=4)
+        status["funding_wide_market_risk"] = {
+            "started_at": market_start.isoformat(), "sample_hours": 4, "state": "ready", "fee_rate": .0025,
+            "standard": {"strategy": win, "reference": empty},
+            "delayed": {"strategy": win, "reference": empty},
+            "severe": {"strategy": win, "reference": empty},
+        }
+        market = funding_rebound(status,end)["market_risk"]
+        self.assertEqual(market["start"], market_start.isoformat())
+        self.assertEqual(market["market_risk"]["balance"], 10003.)
+        self.assertEqual(market["trimmed"]["balance"], 10000.)
+        self.assertEqual(market["scenarios"]["delayed"]["market_risk"]["closed_net"], 3.)
+        status["funding_wide_market_risk"]["sample_hours"] = 3
+        self.assertIsNone(funding_rebound(status,end)["market_risk"])
+        self.assertEqual(funding_rebound(status,end)["entry_trim"],trim)
         status["funding_wide_entry_trim"]["sample_hours"] = 2
         invalid = funding_rebound(status,end)
         self.assertIsNone(invalid["entry_trim"])

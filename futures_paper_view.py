@@ -199,9 +199,15 @@ def funding_rebound(status, now):
         entry_trim = None
     if entry_trim is not None:
         entry_trim.pop("history")
+    try:
+        market_risk = funding_matched(status, now, "funding_wide_market_risk", ("market_risk", "trimmed"))
+    except (KeyError, TypeError, ValueError):
+        market_risk = None
+    if market_risk is not None:
+        market_risk.pop("history")
     return {**window, **history, "matched": funding_matched(status, now), "wide_swing": wide_swing,
             "active": active_funding_pair(wide_swing, status.get("funding_lineup", {})),
-            "entry_trim": entry_trim}
+            "entry_trim": entry_trim, "market_risk": market_risk}
 
 
 async def read_comparison(view=comparison):
