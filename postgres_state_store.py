@@ -725,6 +725,19 @@ class PostgresStateStore:
                     )
                 """)
 
+    def execution_checks(self, start):
+        """Only decision metadata for the rolling paper comparison."""
+        with self._pool.connection() as conn:
+            return conn.execute("""
+                SELECT created_at, jsonb_build_object(
+                    'symbol', details_json->'symbol', 'signal', details_json->'signal',
+                    'reason', details_json->'reason', 'candle_timestamp', details_json->'candle_timestamp',
+                    'indicators', jsonb_build_object('strategy',details_json#>'{indicators,strategy}')
+                ) AS details FROM bot_private.audit_events
+                WHERE event_type='market_check' AND created_at >= %s
+                ORDER BY id DESC LIMIT 20000
+            """, (start,)).fetchall()
+
     def list_events(self, limit=100, *, event_type=None, event_types=None, exclude_event_type=None):
         limit = max(1, min(int(limit), 2000))
         with self._pool.connection() as conn:

@@ -232,8 +232,13 @@ async def read_comparison(view=comparison):
         raise ValueError("Paper connection unavailable")
     token = b64encode(f"paper:{password}".encode()).decode("ascii")
     async with ClientSession(timeout=ClientTimeout(total=6)) as client:
-        async with client.get(STATUS_URL, headers={"Authorization": f"Basic {token}"},
+        execution = view is funding_rebound
+        async with client.get(STATUS_URL + ("?execution=1" if execution else ""), headers={"Authorization": f"Basic {token}"},
                               allow_redirects=False) as response:
             if response.status != 200:
                 raise ValueError("Paper observer unavailable")
-            return view(await response.json(), datetime.now(timezone.utc))
+            status = await response.json()
+            result = view(status, datetime.now(timezone.utc))
+            if execution:
+                result["_execution"] = status.get("execution_inputs")
+            return result

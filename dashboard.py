@@ -701,13 +701,19 @@ class WebDashboard:
             data = await read_comparison(view)
         except (ClientError, TimeoutError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
             return web.json_response({"error": "Paper comparison unavailable"}, status=503, headers=headers)
+        tape = data.pop("_execution", None)
         if view is funding_rebound and data.get("main"):
             data["trial_demo"] = None
+            data["restricted"] = None
             try:
                 exchange = self.config.exchange
                 if exchange.paper_trading and exchange.paper_environment == "demo":
                     trades = await asyncio.to_thread(self.bot.risk_manager.store.list_trades, 20000)
                     data["trial_demo"] = _trial_automatic_closes(trades, data["main"])
+                    if tape:
+                        from demo_replay import compare
+                        data["restricted"] = await asyncio.to_thread(
+                            compare, tape, self.bot.risk_manager.store, self.config, data["main"])
             except Exception:
                 logger.exception("Trial Demo comparison unavailable")
         return web.json_response(data, headers=headers)
