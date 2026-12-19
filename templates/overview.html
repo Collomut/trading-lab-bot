@@ -10,6 +10,10 @@
 </div>
 <div id="spot-protection" class="notice compact" hidden><strong>Manual position</strong><span id="spot-protection-text"></span><a href="/positions">View positions</a></div>
 <div class="overview-jumps" aria-label="Overview sections"><a href="#market-chart">Price chart</a><a href="#market-signals">Market signals</a><a class="controls-jump" href="#trading-controls">Spot controls</a></div>
+<div id="wide-loss-alert" class="notice compact" role="status" hidden style="display:none">
+  <strong>Wide Swings paused</strong><span id="wide-loss-reason"></span>
+  <button id="wide-loss-review" type="button" class="button secondary" disabled>Review loss pause</button>
+</div>
 <section id="trading-controls" class="card trading-controls-card"><div class="trading-controls-header"><h2>Spot controls</h2></div><div class="trading-controls-actions"><button id="entry-control" type="button" class="button">Pause entries</button><button id="emergency-stop" type="button" class="button secondary">Emergency stop</button><a id="review-positions-link" class="button secondary" href="/positions" hidden style="display:none">Review open positions</a><button id="review-demo-reset" type="button" class="button secondary" hidden style="display:none">Review Demo reset</button><button id="review-demo-balance" type="button" class="button secondary" hidden style="display:none">Review balance mismatch</button><button id="reconcile-external-close" type="button" class="button secondary" hidden style="display:none">Verify completed Demo sell</button><button id="review-closed-trade" type="button" class="button secondary" hidden style="display:none">Verify closed trade P&amp;L</button><button id="reconcile-orders" type="button" class="button secondary">Reconcile orders only</button><button id="run-cycle" type="button" class="button secondary">Run check now</button><button id="test-alert" type="button" class="button secondary">Test alerts</button><button id="testnet-smoke" type="button" class="button secondary" hidden style="display:none">One-time Testnet smoke trade · up to $10</button></div><span id="reconcile-demo-sell-help" class="help" hidden style="display:none">Use only after Binance Demo already shows the sell as filled. This verifies and records that sale; it does not place an order.</span><span id="control-status" class="help" aria-live="polite"></span><span id="control-action-status" class="help" role="status" aria-live="polite" hidden></span></section>
 <section class="card chart-card" id="market-chart" aria-labelledby="chart-title">
   <div class="chart-heading">
@@ -1179,9 +1183,7 @@ async function refreshStatus() {
     renderMarketPulse(d);
     const wideDemo = d.strategy_name === 'WIDE_SWINGS' && d.paper_environment === 'demo';
     $('spot-profile').textContent = wideDemo ? 'Binance Spot Demo · Wide Swings' : 'Paper-trading dashboard';
-    if (wideDemo && d.route_halts?.wide_swings) {
-      $('pulse-summary').textContent = d.route_halts.wide_swings;
-    }
+    const lossPause = renderWidePause(d, wideDemo);
     $('wide-net').hidden = !wideDemo || !d.wide_swings_demo;
     if (!$('wide-net').hidden) {
       $('wide-net').textContent = 'Wide Swings · ' + money(d.wide_swings_demo.closed_net) + ' · ' + d.wide_swings_demo.closes + ' closed';
@@ -1278,13 +1280,14 @@ async function refreshStatus() {
     $('connection').textContent = d.viewer_mode
       ? 'Market data connected'
       : d.halted ? 'Safety halt active'
+      : lossPause ? 'Wide Swings paused after losses'
       : paused ? 'New entries paused'
       : d.account_available && d.exchange_reconciled
       ? `${d.exchange} · ${d.fallback_simulated ? 'simulated wallet' : 'account verified'} · updated ${new Date().toLocaleTimeString()}`
       : d.account_available
       ? `${d.exchange} · balance loaded, trading blocked`
       : 'Account unavailable · trading blocked';
-    $('dot').className = d.viewer_mode || (d.account_available && d.exchange_reconciled && !d.halted && !paused) ? 'dot ok' : 'dot bad';
+    $('dot').className = d.viewer_mode || (d.account_available && d.exchange_reconciled && !d.halted && !paused && !lossPause) ? 'dot ok' : 'dot bad';
 
     latestPairs = Object.keys(d.prices || {});
     const sel = $('symbol'), old = sel.value;
@@ -1304,6 +1307,44 @@ async function refreshStatus() {
     $('dot').className = 'dot bad';
   }
 }
+
+function renderWidePause(d, wideDemo) {
+  const paused = Boolean(wideDemo && d.route_halts?.wide_swings && !d.viewer_mode);
+  const banner = $('wide-loss-alert');
+  const review = $('wide-loss-review');
+  banner.hidden = !paused;
+  banner.style.display = paused ? 'flex' : 'none';
+  review.disabled = !paused || !d.paper_trading || d.fallback_simulated || d.halted ||
+    !d.account_available || !d.exchange_reconciled || d.unresolved_orders_count !== 0 ||
+    Object.keys(d.route_halts).length !== 1 || review.dataset.busy === '1';
+  if (paused) {
+    $('wide-loss-reason').textContent = d.route_halts.wide_swings +
+      (review.disabled ? ' Check account and order status before review.' : ' Review the recent losses before restarting.');
+  }
+  return paused;
+}
+
+$('wide-loss-review').addEventListener('click', async () => {
+  const button = $('wide-loss-review');
+  if (button.disabled || !confirm('Reset the Wide Swings loss count after rechecking the Demo account? Automatic entries can resume if all other checks pass. Daily loss and drawdown limits stay in place.')) return;
+  button.disabled = true;
+  button.dataset.busy = '1';
+  const status = $('control-action-status');
+  status.hidden = false;
+  status.textContent = 'Checking the Demo account and saved orders…';
+  try {
+    const r = await fetch('/api/clear-route-halts', {method:'POST', headers:{'Content-Type':'application/json'}});
+    const data = await r.json();
+    status.textContent = data.message || data.error || 'Check the latest Demo status.';
+    status.dataset.result = r.ok ? 'success' : 'error';
+  } catch {
+    status.textContent = 'Review result unavailable. Check the latest Demo status.';
+    status.dataset.result = 'error';
+  } finally {
+    button.dataset.busy = '0';
+    await refreshStatus();
+  }
+});
 
 $('symbol').addEventListener('change', loadChart);
 $('timeframe').addEventListener('change', () => {

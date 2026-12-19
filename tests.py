@@ -1392,6 +1392,21 @@ class TestRiskManagementAndExecutionLimits(unittest.TestCase):
             self.assertTrue(rm._is_halted)
             self.assertEqual(rm._consecutive_losses, 2)
 
+    def test_wide_swings_pauses_at_three_losses_and_stays_paused_after_restart(self):
+        with TemporaryDirectory() as directory:
+            config = RiskConfig(max_consecutive_losses=5)
+            rm = RiskManager(config, persistence_dir=directory)
+            for _ in range(3):
+                self.assertNotIn("wide_swings", rm.route_halts())
+                rm.open_position("ADA/USDT", 100.0, 1.0, exit_policy="wide_swings", route="wide_swings")
+                rm.close_position("ADA/USDT", 98.0, "stop loss", fee_cost=0.1)
+            self.assertIn("wide_swings", rm.route_halts())
+            restored = RiskManager(config, persistence_dir=directory)
+            self.assertFalse(restored.can_open_position("BTC/USDT", 10000.0, route="wide_swings")[0])
+            self.assertTrue(restored.clear_route_halts())
+            reviewed = RiskManager(config, persistence_dir=directory)
+            self.assertTrue(reviewed.can_open_position("BTC/USDT", 10000.0, route="wide_swings")[0])
+
     def test_downtrend_losses_do_not_halt_the_uptrend_route(self):
         with TemporaryDirectory() as persistence_dir:
             rm = RiskManager(RiskConfig(max_consecutive_losses=3), persistence_dir=persistence_dir)
@@ -8917,6 +8932,9 @@ class TestTemplatesWordingAndMobileUx(unittest.TestCase):
         self.assertIn("/api/reconcile-closed-trade", overview_page)
         self.assertIn("reconcile-orders", overview_page)
         self.assertIn("/api/reconcile-orders-only", overview_page)
+        self.assertIn("Wide Swings paused after losses", overview_page)
+        self.assertIn("/api/clear-route-halts", overview_page)
+        self.assertIn("d.unresolved_orders_count !== 0", overview_page)
 
     def test_wording_safety_no_misleading_profit_claims(self):
         banned_phrases = [
