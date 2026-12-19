@@ -1274,7 +1274,7 @@ class WebDashboard:
                                        if risk._is_halted and risk._halt_reason.startswith("Partial entry fill for ")
                                        else None)
         fee_review_symbols = (self.bot.protected_demo_fee_review_symbols()
-                              if risk._is_halted and risk._halt_reason.startswith("Verified Binance fee asset balance reconciled")
+                              if risk._is_halted and RiskManager.is_protected_accounting_review_halt(risk._halt_reason)
                               else ())
         pending_sell_intents = [intent for intent in unresolved_orders
                                 if intent.get("state") in {"FILLED", "PARTIAL_CLOSED", "CANCELED", "REJECTED", "EXPIRED"}

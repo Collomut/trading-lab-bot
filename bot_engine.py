@@ -4298,7 +4298,18 @@ class TradingBot:
                 return {"success": False, "message": "Review is blocked while a bot position or unresolved order exists."}
             balance, open_orders = self.exchange.fetch_account_snapshot()
             if open_orders:
-                return {"success": False, "message": "Binance still reports an open order. No records were changed."}
+                # A closed trade can be verified while other positions have
+                # exchange-native protection. Require a full fresh account
+                # check of all those stops before reading the closed fills.
+                base_asset = symbol.split("/", 1)[0]
+                if any(not isinstance(order, dict) or not order.get("symbol")
+                       or str(order["symbol"]).split("/", 1)[0] == base_asset for order in open_orders):
+                    return {"success": False, "message": "The closed asset still has an open order. Accounting review is blocked."}
+                protected = tuple(sorted(pos.symbol for pos in self.risk_manager.open_positions.values()
+                                         if pos.stop_policy == "exchange"))
+                if (not protected or not self._reconcile_exchange_state(require_verified_stops=protected)):
+                    return {"success": False, "message": "Other exchange orders could not be verified as protective stops. Accounting review is blocked."}
+                balance = self._last_account_balance
             base = symbol.split("/", 1)[0]
             baseline = self.risk_manager.store.read_state("baseline_asset_balances") or {}
             current_base = Decimal(str((balance.get("total") or {}).get(base) or 0))
@@ -4497,7 +4508,11 @@ class TradingBot:
                 "daily_risk_state_saved": daily_risk_saved,
             })
             self.risk_manager.set_exit_only()
-            self.risk_manager.halt("Closed-trade accounting reviewed; operator review required before resuming")
+            previous_halt = self.risk_manager._halt_reason
+            if (not open_orders or not self.risk_manager._is_halted
+                    or previous_halt == f"Partial sell for {symbol} was reconciled; manual review required"
+                    or RiskManager.is_protected_accounting_review_halt(previous_halt)):
+                self.risk_manager.halt("Closed-trade accounting reviewed; operator review required before resuming")
             return {"success": True, "accounting_complete": True, "pnl": round(float(net_pnl), 8),
                     "fee": round(float(total_fee), 8), "message": (
                         "Binance Demo fills and fees were re-verified. The closed trade’s net P&L is now reconciled."
@@ -5010,7 +5025,7 @@ class TradingBot:
                                     if acknowledge_manual_halt and reviewable_halt else None)
             fee_review_symbols = (self.protected_demo_fee_review_symbols()
                                   if acknowledge_manual_halt and reviewable_halt
-                                  and halt_reason.startswith("Verified Binance fee asset balance reconciled") else ())
+                                  and RiskManager.is_protected_accounting_review_halt(halt_reason) else ())
             pending_unbaselined_stop = self._pending_unbaselined_stop_review()
             if self.risk_manager._is_halted and pending_unbaselined_stop:
                 reviewable_halt = True

@@ -1319,7 +1319,7 @@ $('entry-control').addEventListener('click', async () => {
   const reviewText = partialEntryReviewSymbol
     ? `Review the partial fill for ${partialEntryReviewSymbol}. Trial will recheck balances and the protective stop before resuming new Demo entries. The existing position stays open.`
     : feeReviewSymbols
-    ? `Review the verified Demo commissions. Trial will recheck balances and protective stops for ${feeReviewSymbols} before resuming new entries.`
+    ? `Review the verified Demo trade accounting. Trial will recheck balances and protective stops for ${feeReviewSymbols} before resuming new entries.`
     : manualOperatorPositions
     ? 'Review Binance Demo. Manual positions stay open with current stop settings.\nNo order is sent. New bot entries resume after checks pass.'
     : manualPositionRecovery

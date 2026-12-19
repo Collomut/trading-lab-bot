@@ -6080,7 +6080,7 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
             self.assertEqual(bot.exchange.place_market_sell.call_count, 0)
 
     def test_closed_demo_trade_review_replays_proven_cross_market_fees_once(self):
-        cases = ("missing", "duplicate", "broken_balance", "confirmed")
+        cases = ("missing", "duplicate", "broken_balance", "confirmed", "confirmed_with_stop")
         for case in cases:
             with self.subTest(case=case), TemporaryDirectory() as persistence_dir:
                 config = BotConfig(dashboard_token="test_token")
@@ -6144,11 +6144,33 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
                                       (bought_at + timedelta(hours=offset)).isoformat()))
                     conn.commit()
 
+                if case == "confirmed_with_stop":
+                    config.strategy.trading_pairs.append("ADA/USDT")
+                    store.write_state("paper_environment", "demo")
+                    store.write_state("baseline_asset_balances", {"BNB": "0.0005", "ADA": "0"})
+                    bot.risk_manager.open_position("ADA/USDT", .133, 3628.6, route="macro_donchian_ema72",
+                                                   order_id="ada-buy", stop_loss_override=.1295)
+                    bot.risk_manager.attach_exchange_stop("ADA/USDT", "ada-stop", "ada-stop-client")
+                    bot.risk_manager.halt("Partial sell for BNB/USDT was reconciled; manual review required")
+                    bot.exchange.exchange.precisionMode = 2
+                    bot.exchange.exchange.market.return_value = {"precision": {"amount": 8}}
+                    bot.exchange.amount_to_precision.return_value = "3628.6"
+                    bot.exchange.price_to_precision.return_value = ".1295"
+                    stop = {"id": "ada-stop", "clientOrderId": "ada-stop-client", "symbol": "ADA/USDT",
+                            "side": "sell", "amount": "3628.6", "filled": "0"}
+                    bot.exchange.fetch_account_snapshot.return_value = (
+                        {"total": {"BNB": "0.0005", "ADA": "3628.6", "USDT": "3900"}}, [stop]
+                    )
+                    self.assertFalse(bot.reconcile_closed_external_trade(symbol, sell_id)["success"])
+                    self.assertFalse(store.list_trades()[0]["accounting_complete"])
+                    bot.exchange.fetch_order.assert_not_called()
+                    stop["stopPrice"] = ".1295"
+
                 result = bot.reconcile_closed_external_trade(symbol, sell_id)
                 saved = store.list_trades()[0]
                 bot.exchange.place_market_sell.assert_not_called()
                 bot.exchange.place_market_buy.assert_not_called()
-                if case == "confirmed":
+                if case in {"confirmed", "confirmed_with_stop"}:
                     self.assertTrue(result["success"], result["message"])
                     self.assertTrue(saved["accounting_complete"])
                     expected_fee = 0.45 + 0.001 * 500 * 0.999 / 1.001
@@ -6156,6 +6178,14 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
                     self.assertAlmostEqual(saved["pnl"], (450 - 500) * 0.999 - expected_fee, places=8)
                     audit = store.list_events(1, event_type="closed_trade_accounting_completed")[0]["details"]
                     self.assertEqual(Decimal(audit["other_trade_fees_debited_from_position"]), Decimal("0.0015"))
+                    if case == "confirmed_with_stop":
+                        self.assertEqual(bot.protected_demo_fee_review_symbols(), ("ADA/USDT",))
+                        self.assertFalse(bot.resume_entries()[0])
+                        success, message = bot.resume_entries(acknowledge_manual_halt=True)
+                        self.assertTrue(success, message)
+                        self.assertEqual(bot.risk_manager.entry_mode(), "ACTIVE")
+                        self.assertEqual(bot.risk_manager.open_positions["ADA/USDT"].stop_order_id, "ada-stop")
+                        self.assertFalse(bot.exchange.cancel_order.called)
                 else:
                     self.assertFalse(result["success"], result["message"])
                     self.assertIn("remaining balance", result["message"])

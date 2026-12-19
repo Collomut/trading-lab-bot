@@ -875,9 +875,15 @@ class RiskManager:
                     and position.stop_loss_price is not None and math.isfinite(position.stop_loss_price)
                     and position.stop_loss_price > 0)
 
+    @staticmethod
+    def is_protected_accounting_review_halt(reason: str) -> bool:
+        return reason in {
+            "Verified Binance fee asset balance reconciled; operator review required before resuming",
+            "Closed-trade accounting reviewed; operator review required before resuming",
+        }
+
     def protected_fee_review_symbols(self) -> tuple[str, ...]:
-        if (not self._is_halted or self._halt_reason !=
-                "Verified Binance fee asset balance reconciled; operator review required before resuming"):
+        if not self._is_halted or not self.is_protected_accounting_review_halt(self._halt_reason):
             return ()
         positions = [pos for pos in self.open_positions.values() if pos.route != "manual_operator"]
         if not all(self._protected_review_position(pos) for pos in positions):
