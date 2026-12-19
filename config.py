@@ -70,7 +70,8 @@ class StrategyConfig:
     timeframe: str = os.getenv("TIMEFRAME", "1h")
     lookback_candles: int = int(os.getenv(
         "LOOKBACK_CANDLES",
-        "600" if os.getenv("STRATEGY", "macro_donchian_ema72").strip().lower() == "macro_trend_pullback"
+        "300" if os.getenv("STRATEGY", "").strip().lower() == "wide_swings"
+        else "600" if os.getenv("STRATEGY", "macro_donchian_ema72").strip().lower() == "macro_trend_pullback"
         else "2500" if os.getenv("STRATEGY", "macro_donchian_ema72").strip().lower() in {"macro_donchian_ema72", "dynamic_regime"}
         else "150",
     ))
@@ -196,7 +197,7 @@ class BotConfig:
             errors.append("STOP_LOSS_PCT > 10% defeats the purpose of a stop-loss")
         if self.risk.position_size_pct > 50.0:
             errors.append("POSITION_SIZE_PCT > 50% is dangerously high")
-        strategy_names = {"combined", "ema_crossover", "rsi_mean_reversion", "macd", "macro_donchian_ema72", "dynamic_regime", "macro_trend_pullback"}
+        strategy_names = {"combined", "ema_crossover", "rsi_mean_reversion", "macd", "macro_donchian_ema72", "dynamic_regime", "macro_trend_pullback", "wide_swings"}
         if self.strategy.name not in strategy_names:
             errors.append(f"STRATEGY must be one of: {', '.join(sorted(strategy_names))}")
         supported_timeframes = {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d"}
@@ -258,13 +259,19 @@ class BotConfig:
         if (not math.isfinite(self.strategy.downtrend_rsi_recovery_level)
                 or not (10 <= self.strategy.downtrend_rsi_recovery_level <= 45)):
             errors.append("DOWNTREND_RSI_RECOVERY_LEVEL must be a finite value between 10 and 45")
-        if self.strategy.name in {"macro_donchian_ema72", "dynamic_regime", "macro_trend_pullback"}:
+        if self.strategy.name == "wide_swings":
+            from wide_swings import PAIRS
+            if self.exchange.paper_environment != "demo" or not self.exchange.paper_trading:
+                errors.append("Wide Swings requires Binance Spot Demo")
+            if sorted(s.strip() for s in self.strategy.trading_pairs) != sorted(PAIRS):
+                errors.append("Wide Swings requires its eight configured spot markets")
+        if self.strategy.name in {"macro_donchian_ema72", "dynamic_regime", "macro_trend_pullback", "wide_swings"}:
             if (not self.exchange.paper_trading or self.exchange.paper_environment not in {"testnet", "demo"}
                     or self.exchange.name.strip().lower() != "binance"):
                 errors.append(f"{self.strategy.name} requires Binance Spot Testnet or Binance Demo paper trading")
             if self.strategy.timeframe != "1h":
                 errors.append(f"{self.strategy.name} requires TIMEFRAME=1h")
-            min_lookback = 600 if self.strategy.name == "macro_trend_pullback" else 2500
+            min_lookback = {"macro_trend_pullback":600, "wide_swings":300}.get(self.strategy.name,2500)
             if self.strategy.lookback_candles < min_lookback:
                 errors.append(f"{self.strategy.name} requires LOOKBACK_CANDLES >= {min_lookback} for its indicator warmup")
             if self.max_testnet_price_divergence_pct > 0.5:

@@ -496,8 +496,8 @@ def dashboard_bind_host():
 def _paper_navigation(filename, role):
     def link(path, title):
         page = path.strip("/").replace("-", "_") or "overview"
-        if page == "trial_paper":
-            page = "overview"
+        if page == "experiments":
+            page = "funding_rebound"
         if page == "terms":
             page = "glossary"
         attrs = 'class="nav-link active" aria-current="page"' if filename == page + ".html" else 'class="nav-link"'
@@ -506,8 +506,7 @@ def _paper_navigation(filename, role):
     destinations = [("/", "Overview")]
     live = ""
     if role == "operator":
-        destinations = [("/funding-rebound", "Wide Swings"), ("/trial-paper", "Trial paper"),
-                         ("/futures-paper", "Futures Paper"), ("/positions", "Positions"),
+        destinations += [("/futures-paper", "Futures Paper"), ("/positions", "Positions"),
                          ("/trade-desk", "Trade desk"), ("/history", "Trade history"),
                          ("/analytics", "Analytics")]
         live = '<a class="nav-link workspace-switch" href="/live" data-live-switch>Live workspace</a>'
@@ -609,7 +608,7 @@ class WebDashboard:
 
     def _setup_routes(self):
         self.app.router.add_get('/', self.handle_index)
-        self.app.router.add_get('/trial-paper', self.handle_trial_paper)
+        self.app.router.add_get('/trial-paper', self.handle_funding_rebound)
         self.app.router.add_get('/live', self.handle_live_workspace)
         self.app.router.add_get('/live/{view:trade-desk|positions|orders|activity|account}', self.handle_live_workspace)
         self.app.router.add_get('/api/live/status', self.handle_live_status)
@@ -682,7 +681,7 @@ class WebDashboard:
         return await self._serve_page("strategy.html", request)
 
     async def handle_experiments(self, request):
-        return await self._serve_page("experiments.html", request)
+        return await self.handle_funding_rebound(request)
 
     async def handle_futures_paper(self, request):
         return await self._serve_page("futures_paper.html", request)
@@ -1182,11 +1181,6 @@ class WebDashboard:
 
     async def handle_index(self, request):
         """Serve the HTML dashboard."""
-        if request.get("dashboard_role") == "operator":
-            return await self.handle_funding_rebound(request)
-        return await self.handle_trial_paper(request)
-
-    async def handle_trial_paper(self, request):
         return await self._serve_page("overview.html", request)
 
     async def _get_current_status(self) -> dict:
@@ -1361,6 +1355,7 @@ class WebDashboard:
         # 6. Calculate reconciled performance statistics. Never turn an
         # unvalued-fee or partial-fill close into a zero-fee result.
         completed_sells, incomplete_count = _closed_trade_rows(trades)
+        wide_closes = [row for row in completed_sells if row["strategy"] == "wide_swings"]
         closed_trade_review_candidates = []
         if (self.config.exchange.paper_trading
                 and self.config.exchange.paper_environment == "demo"
@@ -1479,14 +1474,18 @@ class WebDashboard:
                 for item in closed_trade_review_candidates
             ],
             "latest_signals": self.bot.last_signals,
+            "wide_swings_demo": {"closes":len(wide_closes),
+                                 "closed_net":round(sum(row["net_pnl"] for row in wide_closes),2)},
             "max_positions": self.config.risk.max_open_positions,
             "risk_per_trade_pct": self.config.risk.max_risk_per_trade,
             "position_size_pct": self.config.risk.position_size_pct,
             "daily_loss_limit_pct": self.config.risk.max_daily_loss_pct,
             "stop_loss_pct": self.config.risk.stop_loss_pct,
             "take_profit_pct": self.config.risk.take_profit_pct,
-            "take_profit_managed_by_strategy": self.config.strategy.name in {"macro_donchian_ema72", "dynamic_regime", "macro_trend_pullback"},
+            "take_profit_managed_by_strategy": self.config.strategy.name in {"macro_donchian_ema72", "dynamic_regime", "macro_trend_pullback", "wide_swings"},
             "strategy_exit_description": (
+                "8× modeled stop risk after fees or 48 hours from fill"
+                if self.config.strategy.name == "wide_swings" else
                 "Completed 1-hour close below EMA36; prior 5-bar swing low stop"
                 if self.config.strategy.name == "macro_trend_pullback" else
                 "Dynamic paper route: EMA72 candidate exits on a completed 1-hour close below EMA72; 100×ATR target is a distant backstop"

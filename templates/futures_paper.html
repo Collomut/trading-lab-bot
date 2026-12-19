@@ -14,11 +14,11 @@
     <p class="intro">The futures strategy follows BTC, ETH and SOL with its own practice money.</p></div></header>
   <div class="grid two">
     <section class="card">
-      <h2>Trial spot account</h2>
+      <h2>Spot Demo account</h2>
       <p class="metric-label">Tracked balance</p><strong class="metric" id="spot-balance">—</strong>
       <p>Profit after fees on recorded closes <strong id="spot-closed">—</strong></p>
       <p>Verified closed trades <strong id="spot-count">—</strong></p>
-      <p class="help" id="spot-status" role="status">Reading Trial’s account…</p>
+      <p class="help" id="spot-status" role="status">Reading the spot account…</p>
     </section>
     <section class="card futures-balance-card">
       <h2>Futures paper account</h2>
@@ -55,13 +55,13 @@ async function refreshSpot() {
     put('spot-balance', amount(s.account_available ? s.net_worth : null));
     put('spot-closed', amount(s.realized_pnl));
     put('spot-count', s.total_trades ?? '—');
-    const notes = [s.fallback_simulated ? 'Local simulation.' : 'Trial paper account history.'];
+    const notes = [s.fallback_simulated ? 'Local simulation.' : 'Full spot account history, including manual trades.'];
     if (!s.account_available) notes.push('Current balance unavailable.');
     if (s.incomplete_trade_accounting || s.closed_trade_accounting_review_available) notes.push('Some closes are awaiting fee verification.');
     put('spot-status', notes.join(' '));
   } catch {
     for (const id of ['spot-balance', 'spot-closed', 'spot-count']) put(id, '—');
-    put('spot-status', 'Trial paper account figures are unavailable.');
+    put('spot-status', 'Spot account figures are unavailable.');
   }
 }
 async function refreshFutures() {

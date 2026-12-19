@@ -197,9 +197,15 @@ class RiskManager:
     ROUTE_BY_EXIT_POLICY = {
         "ema72_signal": "uptrend",
         "downtrend_rsi_recovery": "downtrend",
+        "wide_swings": "wide_swings",
         "risk_managed": "legacy",
     }
-    MANAGED_ROUTES = ("uptrend", "downtrend")
+    MANAGED_ROUTES = ("uptrend", "downtrend", "wide_swings")
+
+    def route_loss_limit(self, route):
+        if route == "wide_swings":
+            return min(3, self.config.max_consecutive_losses)
+        return self.config.max_consecutive_losses
 
     @classmethod
     def route_key_for(cls, exit_policy: str) -> str:
@@ -409,7 +415,7 @@ class RiskManager:
             # Route-scoped crash survival: a route's durable loss count proves the
             # limit was reached even if the corresponding route-halt write was lost.
             for route in self.MANAGED_ROUTES:
-                if (self._route_losses.get(route, 0) >= self.config.max_consecutive_losses
+                if (self._route_losses.get(route, 0) >= self.route_loss_limit(route)
                         and route not in self._route_halted):
                     self._route_halted[route] = (
                         f"Consecutive loss limit persists ({self._route_losses[route]}); "
@@ -516,7 +522,7 @@ class RiskManager:
                             position.stop_policy not in {"exchange", "operator_no_stop"} or
                             (position.stop_policy == "operator_no_stop" and
                              (position.route != "manual_operator" or position.stop_order_id or position.stop_client_order_id)) or
-                            not valid_target or position.exit_policy not in {"risk_managed", "ema72_signal", "ema36_signal", "downtrend_rsi_recovery"}):
+                            not valid_target or position.exit_policy not in {"risk_managed", "ema72_signal", "ema36_signal", "downtrend_rsi_recovery", "wide_swings"}):
                         raise ValueError(f"invalid persisted position for {sym}")
                     self.open_positions[sym] = position
                 if self.open_positions:
@@ -1077,7 +1083,7 @@ class RiskManager:
         use_take_profit: bool = True,
     ) -> Position:
         """Record and persist a new open position."""
-        if exit_policy not in {"risk_managed", "ema72_signal", "downtrend_rsi_recovery", "ema36_signal"}:
+        if exit_policy not in {"risk_managed", "ema72_signal", "downtrend_rsi_recovery", "ema36_signal", "wide_swings"}:
             raise ValueError("Unsupported position exit policy")
         if stop_policy not in {"exchange", "operator_no_stop"}:
             raise ValueError("Unsupported stop policy")
@@ -1266,7 +1272,7 @@ class RiskManager:
             return record
         if route_key == "legacy" and self._consecutive_losses >= self.config.max_consecutive_losses:
             self.halt(f"Consecutive loss limit reached ({self._consecutive_losses}); entries paused")
-        elif route_key in self.MANAGED_ROUTES and self._route_losses[route_key] >= self.config.max_consecutive_losses:
+        elif route_key in self.MANAGED_ROUTES and self._route_losses[route_key] >= self.route_loss_limit(route_key):
             reason = f"Consecutive loss limit reached ({self._route_losses[route_key]}); {route_key} route entries paused"
             self._route_halted[route_key] = reason
             try:
@@ -1313,11 +1319,15 @@ class RiskManager:
 
             # Signal-managed trend positions keep their strategy stop and use
             # completed-candle exits; do not add an untested break-even/trail.
-            if position.exit_policy in {"ema72_signal", "ema36_signal", "downtrend_rsi_recovery"}:
+            if position.exit_policy in {"ema72_signal", "ema36_signal", "downtrend_rsi_recovery", "wide_swings"}:
                 if position.should_stop_loss(current_price):
                     to_close.append((symbol, "STOP-LOSS triggered"))
                 elif position.should_take_profit(current_price):
                     to_close.append((symbol, "TAKE-PROFIT triggered"))
+                elif position.exit_policy == "wide_swings":
+                    opened = datetime.fromisoformat(position.entry_time)
+                    if (datetime.now(timezone.utc)-opened).total_seconds() >= 48*3600:
+                        to_close.append((symbol, "Wide Swings 48-hour exit"))
                 continue
 
             # Manual Demo positions can deliberately omit a stop. Keep the

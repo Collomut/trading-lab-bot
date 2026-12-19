@@ -2725,6 +2725,134 @@ class FakeExchange:
         }
 
 
+class TestWideSwingsDemo(unittest.TestCase):
+    def setUp(self):
+        import wide_swings
+        self.wide = wide_swings
+        self.cfg = BotConfig(dashboard_token="test_token")
+        self.cfg.exchange = ExchangeConfig(paper_environment="demo", demo_api_key="fixture", demo_api_secret="fixture")
+        self.cfg.strategy = StrategyConfig(name="wide_swings", trading_pairs=list(wide_swings.PAIRS),
+                                          timeframe="1h", lookback_candles=300)
+        self.cfg.risk = RiskConfig(max_risk_per_trade=1., position_size_pct=10., max_open_positions=3,
+                                   max_daily_loss_pct=3., max_rolling_drawdown_pct=5.)
+        self.hour = wide_swings.HOUR
+        self.cutoff = int(time.time()*1000)//self.hour*self.hour
+        self.bars = [[self.cutoff-(300-i)*self.hour,99.,99.5,98.5,99.,100.] for i in range(300)]
+        self.bars[-1][2:5] = [100.,98.5,100.]
+        self.rates = [(self.cutoff-(8*i+3)*self.hour,.0001) for i in range(450,0,-1)]
+        self.rates.append((self.cutoff-3*self.hour,-.0002))
+
+    def test_demo_only_and_complete_universe(self):
+        self.assertEqual(self.cfg.validate(),[])
+        self.cfg.exchange.paper_environment = "testnet"
+        self.assertTrue(any("Spot Demo" in e for e in self.cfg.validate()))
+        self.cfg.exchange.paper_environment = "demo"
+        self.cfg.strategy.trading_pairs.pop()
+        self.assertTrue(any("eight" in e for e in self.cfg.validate()))
+
+    def test_first_rebound_only_after_settlement_and_no_stale_history(self):
+        def read():
+            return self.wide.decision("BTC/USDT",self.bars,self.rates,self.cutoff,False)
+        self.assertEqual(read().signal,Signal.BUY)
+        self.bars[-2][4] = 99.6
+        self.assertEqual(read().signal,Signal.HOLD)
+        self.bars[-2][4] = 99.
+        self.rates[-1] = (self.cutoff-self.hour,-.0001)
+        self.assertEqual(read().signal,Signal.HOLD)
+        self.rates = self.rates[:-2]
+        with self.assertRaises(ValueError):
+            read()
+
+    def test_wide_entries_reject_stale_signal_and_wrong_exchange_mode(self):
+        with TemporaryDirectory() as directory:
+            bot = object.__new__(TradingBot)
+            bot.config = self.cfg
+            bot.risk_manager = RiskManager(self.cfg.risk,persistence_dir=directory)
+            bot.exchange = Mock()
+            signal = self.wide.decision("BTC/USDT",self.bars,self.rates,self.cutoff,False)
+            with patch("time.time",return_value=self.cutoff/1000+301):
+                bot._handle_buy_signal(signal,"stale")
+            bot.config.exchange.paper_environment = "testnet"
+            with patch("time.time",return_value=self.cutoff/1000+20):
+                bot._handle_buy_signal(signal,"wrong-mode")
+            bot.exchange.get_usdt_balance.assert_not_called()
+            bot.exchange.place_market_buy.assert_not_called()
+            bot.exchange.place_post_only_limit_buy.assert_not_called()
+
+    def test_demo_cycle_fixed_stop_timeout_fees_restart_and_duplicate_settlement(self):
+        self.check_demo_cycle(False)
+
+    def test_demo_cycle_post_only_fill_and_protection(self):
+        self.check_demo_cycle(True)
+
+    def check_demo_cycle(self, post_only):
+        from decimal import ROUND_DOWN
+        self.cfg.post_only_entries = post_only
+        with TemporaryDirectory() as path:
+            bot = object.__new__(TradingBot)
+            bot.config = self.cfg
+            bot.strategy = self.wide.WideSwings()
+            bot.risk_manager = RiskManager(self.cfg.risk,persistence_dir=path)
+            bot._cycle_lock = threading.Lock()
+            bot._cycle_count = 0
+            bot._analysis_error_states = {}
+            bot._last_analyzed_candle = {}
+            bot.last_signals = {}
+            bot._reconcile_exchange_state = Mock(return_value=True)
+            bot._enforce_equity_circuit_breakers = Mock()
+            bot._last_account_balance = {"total":{"USDT":10000.}}
+            bot._has_correlated_open_position = Mock(return_value=(False,""))
+            bot._place_and_persist_native_stop = Mock(return_value=True)
+            bot._cancel_exchange_stop = Mock(return_value=True)
+            bot._notify_buy_setup = Mock()
+            bot.send_notification = Mock()
+            bot._log_trade = Mock()
+            bot.print_status = Mock()
+            bot.exchange = Mock()
+            bot.exchange.get_usdt_balance.return_value = 10000.
+            bot.exchange.get_current_price.return_value = 100.
+            bot.exchange.get_public_market_data_price.return_value = 100.
+            bot.exchange.get_market_limits.return_value = {"active":True, "min_cost":10.}
+            bot.exchange.get_order_book.return_value = {"bids":[[99.99,100.]],"asks":[[100.,100.]]}
+            bot.exchange.amount_to_precision.side_effect = lambda _,v: str(Decimal(str(v)).quantize(Decimal(".001"),rounding=ROUND_DOWN))
+            bot.exchange.fetch_closed_ohlcv.return_value = self.bars
+            def fill(symbol,amount,key):
+                return {"id":key,"status":"closed","filled":str(amount),"average":"100",
+                        "fees":[{"currency":"USDT","cost":"0.5"}]}
+            bot.exchange.place_market_buy.side_effect = fill
+            bot.exchange.place_post_only_limit_buy.side_effect = lambda symbol,amount,price,key: fill(symbol,amount,key)
+            buy = bot.exchange.place_post_only_limit_buy if post_only else bot.exchange.place_market_buy
+            bot.exchange.place_market_sell.side_effect = fill
+            def observations(symbol,cutoff):
+                if symbol == "BTC/USDT":
+                    return self.rates
+                return self.rates[:-1]+[(cutoff-3*self.hour,.0001)]
+            with patch("wide_swings.funding_history",side_effect=observations), patch("time.time",return_value=self.cutoff/1000+30):
+                self.assertTrue(bot.run_cycle())
+                self.assertEqual(len(bot.last_signals),8)
+                buy.assert_called_once()
+                bot._place_and_persist_native_stop.assert_called_once()
+                bot.risk_manager = RiskManager(self.cfg.risk,persistence_dir=path)
+                pos = bot.risk_manager.open_positions["BTC/USDT"]
+                self.assertEqual(pos.exit_policy,"wide_swings")
+                self.assertEqual(pos.amount,6.666)
+                self.assertAlmostEqual(pos.take_profit_price,self.wide.target_price(100.,pos.stop_loss_price))
+                self.assertEqual(bot.risk_manager.check_positions(lambda s:103.),[])
+                self.assertFalse(pos.break_even_activated)
+                pos.entry_time = (datetime.now(timezone.utc)-timedelta(hours=48)).isoformat()
+                bot.check_stop_loss_take_profit()
+                bot._cancel_exchange_stop.assert_called_once()
+                bot.exchange.place_market_sell.assert_called_once()
+                self.assertFalse(bot.risk_manager.open_positions)
+                trade = bot.risk_manager.trade_history[-1]
+                self.assertEqual(trade.strategy,"wide_swings")
+                self.assertAlmostEqual(trade.pnl,-1.)
+                self.assertAlmostEqual(self.wide.exposure_budget(bot.risk_manager,10000.,0.,True),10000*.2/12)
+                bot._last_analyzed_candle.clear()
+                self.assertTrue(bot.run_cycle())
+                buy.assert_called_once()
+
+
 class TestBotEngineOrderLifecycle(unittest.TestCase):
     """Verifies complete order execution, fee deduction, stop loss synchronization, recovery, and alerts."""
 
@@ -7988,8 +8116,14 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
             viewer = _run_immediate_async_handler(dashboard_auth(viewer_request, self.dashboard.handle_index))
         self.assertIn('href="/live" data-live-switch', owner.text)
         self.assertIn('href="/analytics"', owner.text)
-        self.assertIn('data-pair="main"', owner.text)
-        self.assertIn('href="/trial-paper"', owner.text)
+        self.assertIn('id="trading-controls"', owner.text)
+        self.assertNotIn('href="/trial-paper"', owner.text)
+        self.assertNotIn('href="/funding-rebound"', owner.text)
+        self.assertEqual(owner.text.count('href="/experiments"'), 1)
+        experiments = _run_immediate_async_handler(self.dashboard.handle_experiments(
+            {"dashboard_role":"operator", "csp_nonce":"test"}))
+        self.assertIn('data-pair="main"', experiments.text)
+        self.assertIn('aria-current="page" href="/experiments"', experiments.text)
         self.assertNotIn('data-pair="main"', viewer.text)
         self.assertNotIn('href="/live"', viewer.text)
         self.assertNotIn('href="/analytics"', viewer.text)
@@ -8114,8 +8248,8 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
     def test_paper_destinations_are_direct_and_role_scoped(self):
         from dashboard import _paper_navigation
         shared = {"/", "/strategy", "/logs", "/terms", "/logout"}
-        private = {"/positions", "/history", "/analytics", "/trade-desk", "/experiments", "/trial-paper",
-                   "/futures-paper", "/funding-rebound", "/live"}
+        private = {"/positions", "/history", "/analytics", "/trade-desk", "/experiments",
+                   "/futures-paper", "/live"}
         for role, expected in (("viewer", shared), ("operator", shared | private)):
             nav = _paper_navigation("strategy.html", role)
             self.assertNotIn("<details", nav)

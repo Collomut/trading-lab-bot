@@ -118,7 +118,7 @@
             cell(row, position.stop_policy === 'operator_no_stop' ? 'None · manual monitoring' : priceText(position.stop_loss_price));
             cell(row, position.take_profit_price === null
               ? (position.route === 'manual_operator' ? 'No target · manual close' : position.exit_policy === 'ema36_signal' ? 'EMA36 close' : 'EMA72 close')
-              : `${priceText(position.take_profit_price)}${position.exit_policy === 'ema72_signal' ? ' / EMA72 exit' : position.exit_policy === 'ema36_signal' ? ' / EMA36 exit' : ''}`);
+              : `${priceText(position.take_profit_price)}${position.exit_policy === 'wide_swings' ? ' / 48h exit' : position.exit_policy === 'ema72_signal' ? ' / EMA72 exit' : position.exit_policy === 'ema36_signal' ? ' / EMA36 exit' : ''}`);
             cell(row, position.stop_policy === 'operator_no_stop' ? 'Not set' : position.break_even_activated ? 'Trailing' : 'Initial');
             const action = row.insertCell();
             const button = document.createElement('button');

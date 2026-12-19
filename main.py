@@ -132,7 +132,7 @@ def run_backtest(config: BotConfig):
     Historical replay simulation incorporating next-bar execution and fees.
     This replay is an exploratory research tool and does not prove live profitability.
     """
-    if config.strategy.name in {"macro_donchian_ema72", "dynamic_regime"}:
+    if config.strategy.name in {"macro_donchian_ema72", "dynamic_regime", "wide_swings"}:
         raise SystemExit(
             f"The generic CLI replay does not model {config.strategy.name}. "
             "Use the dedicated strategy and dynamic-router research replay with its required historical dataset; "

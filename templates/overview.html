@@ -1,11 +1,11 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0"><title>Overview · Trading Lab</title><link rel="stylesheet" href="/assets/app.css?v=m11"><script src="/assets/app.js?v=m11" defer></script></head><body>
 <!--PAPER_NAV-->
 <main class="container spot-overview">
-<header class="page-head"><div><div class="eyebrow">Paper-trading comparison · Spot Demo</div><h1>Trial paper</h1></div><div class="status"><span id="dot" class="dot"></span><span id="connection" role="status">Connecting…</span></div></header>
+<header class="page-head"><div><div class="eyebrow" id="spot-profile">Paper-trading dashboard</div><h1>Spot overview</h1></div><div class="status"><span id="dot" class="dot"></span><span id="connection" role="status">Connecting…</span></div></header>
 <div id="account-alert" class="notice compact" role="status" hidden style="display:none"><strong>Account check</strong><span id="account-message"></span></div>
 <div class="overview-metrics spot-metrics">
   <section class="card metric-card spot-value"><div class="metric-label">Tracked account value</div><strong class="metric" id="net-worth">—</strong><div class="metric-label">Available to trade <span id="cash-balance">—</span></div></section>
-  <section class="card metric-card"><div class="metric-label">Closed profit after fees</div><strong class="metric" id="closed-net">—</strong><div class="metric-label" id="closed-count">Verified trades</div></section>
+  <section class="card metric-card"><div class="metric-label">Account profit after fees · Closed</div><strong class="metric" id="closed-net">—</strong><div class="metric-label" id="closed-count">Verified trades</div><div class="metric-label" id="wide-net" hidden></div></section>
   <section class="card metric-card"><div class="metric-label">Open positions</div><strong class="metric" id="open-count">—</strong><div class="metric-label">Total estimated P&amp;L <span id="pnl">—</span></div></section>
 </div>
 <div id="spot-protection" class="notice compact" hidden><strong>Manual position</strong><span id="spot-protection-text"></span><a href="/positions">View positions</a></div>
@@ -1177,6 +1177,15 @@ async function refreshStatus() {
     if (!r.ok) throw Error(`Status unavailable (${r.status})`);
     const d = await r.json();
     renderMarketPulse(d);
+    const wideDemo = d.strategy_name === 'WIDE_SWINGS' && d.paper_environment === 'demo';
+    $('spot-profile').textContent = wideDemo ? 'Binance Spot Demo · Wide Swings' : 'Paper-trading dashboard';
+    if (wideDemo && d.route_halts?.wide_swings) {
+      $('pulse-summary').textContent = d.route_halts.wide_swings;
+    }
+    $('wide-net').hidden = !wideDemo || !d.wide_swings_demo;
+    if (!$('wide-net').hidden) {
+      $('wide-net').textContent = 'Wide Swings · ' + money(d.wide_swings_demo.closed_net) + ' · ' + d.wide_swings_demo.closes + ' closed';
+    }
 
     $('cash-balance').textContent = d.account_available ? money(d.cash_balance) : 'Unavailable';
     $('net-worth').textContent = money(d.net_worth);
@@ -1317,9 +1326,9 @@ $('entry-control').addEventListener('click', async () => {
   const partialEntryReviewSymbol = $('entry-control').dataset.partialEntryReviewSymbol;
   const feeReviewSymbols = $('entry-control').dataset.feeReviewSymbols;
   const reviewText = partialEntryReviewSymbol
-    ? `Review the partial fill for ${partialEntryReviewSymbol}. Trial will recheck balances and the protective stop before resuming new Demo entries. The existing position stays open.`
+    ? `Review the partial fill for ${partialEntryReviewSymbol}. The bot will recheck balances and the protective stop before resuming new Demo entries. The existing position stays open.`
     : feeReviewSymbols
-    ? `Review the verified Demo trade accounting. Trial will recheck balances and protective stops for ${feeReviewSymbols} before resuming new entries.`
+    ? `Review the verified Demo trade accounting. The bot will recheck balances and protective stops for ${feeReviewSymbols} before resuming new entries.`
     : manualOperatorPositions
     ? 'Review Binance Demo. Manual positions stay open with current stop settings.\nNo order is sent. New bot entries resume after checks pass.'
     : manualPositionRecovery

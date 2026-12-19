@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Wide Swings · Trading Lab</title>
+  <title>Experiments · Trading Lab</title>
   <link rel="stylesheet" href="/assets/app.css?v=m13">
   <script src="/assets/app.js?v=m13" defer></script>
   <style>
@@ -48,8 +48,8 @@
 <body>
 <!--PAPER_NAV-->
 <main class="container">
-  <header class="page-head"><div><div class="eyebrow">Funding Rebound · Main paper strategy</div><h1>Wide Swings</h1>
-    <p class="intro">Each simulated account starts with 10,000 USDT. The chart uses the same hours and costs for both.</p></div>
+  <header class="page-head"><div><div class="eyebrow">Funding Rebound · Simulations</div><h1>Experiments</h1>
+    <p class="intro">Compare the Wide Swings simulation with Trial or Half-size. Each starts with 10,000 USDT.</p></div>
     <div class="funding-controls" role="group" aria-label="Compare Wide Swings with">
       <button type="button" data-pair="main" aria-pressed="true">Trial replay</button>
       <button type="button" data-pair="active" aria-pressed="false">Half-size</button>
@@ -57,7 +57,7 @@
   </header>
   <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
   <p class="help" id="fund-review"></p>
-  <p class="help"><a href="/trial-paper">Trial Demo account and controls</a> · <span id="demo-closes">Checking automatic closes…</span></p>
+  <p class="help"><a href="/">Spot Demo account and controls</a> · <span id="demo-closes">Checking prior Trial Demo history…</span></p>
   <section class="funding-kpis" aria-label="Matched paper results">
     <div class="card funding-kpi"><h2>Booked net after fees · <span data-funding-role="lead">Wide Swings</span></h2><strong id="lead-closed-net">—</strong>
       <p class="help"><span data-funding-role="comparison">Trial replay</span> <span id="comparison-closed-net">—</span></p></div>
@@ -448,9 +448,8 @@ function showMatched(matched) {
   put('fund-period', matched.state === 'waiting_for_first_hour' ? period + ' · Awaiting the first completed hour. ' + costs :
     period + ' · ' + through + localTime(matched.end) + ' Kigali · ' + costs);
   if (matched.selected) {
-    put('fund-review', matched.comparison_name === 'Trial replay' ?
-      'Trial replay models the spot rules. The separate Demo ledger below counts verified automated entries and exits only.' :
-      'Wide Swings is the selected paper lead. Half-size runs alongside it.');
+    put('fund-review', 'Simulated balances · Wide Swings ' + amount(matched.lead.balance) +
+      ' · ' + matched.comparison_name + ' ' + amount(matched.comparison.balance));
   } else if (matched.promoted_at) {
     put('fund-review', 'Lead promoted on matched results through ' + localTime(matched.promoted_at) + ' Kigali.');
   } else {
@@ -490,7 +489,7 @@ async function refresh() {
     statement = data;
     renderPair();
     const demo = data.trial_demo;
-    put('demo-closes', demo ? demo.closes + ' fully automatic closes · ' + booked(demo.closed_net) + ' after fees' +
+    put('demo-closes', demo ? 'Prior Trial Demo history · ' + demo.closes + ' fully automatic closes · ' + booked(demo.closed_net) + ' after fees' +
       (demo.assisted ? ' · ' + demo.assisted + ' manual or unclassified exits excluded' : '') +
       (demo.unverified ? ' · ' + demo.unverified + ' awaiting fee verification' : '') : 'Demo comparison unavailable.');
     showExtraComparison(data.delay_guard, 'fund-delay-guard', ['guard','wide_swing'], ['Delay guard','Wide Swings']);

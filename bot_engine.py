@@ -37,6 +37,7 @@ from risk_manager import RiskManager, TradeRecord
 from shadow_strategy import CANDIDATE_ID, evaluate_shadow_candidate
 from regime_router import evaluate_regime_router
 from shadow_ledger import ShadowLedger
+import wide_swings
 
 logger = logging.getLogger("bot.engine")
 ESTIMATED_TAKER_FEE_RATE = 0.001
@@ -105,6 +106,11 @@ class TradingBot:
         # this only when a halt is newly raised or its reason changes.
         self.risk_manager.on_halt = self._notify_safety_halt
         self.shadow_ledger = ShadowLedger(self.risk_manager.store)
+        if config.strategy.name == "wide_swings" and any(
+            pos.route != "manual_operator" and pos.exit_policy != "wide_swings"
+            for pos in self.risk_manager.open_positions.values()
+        ):
+            self.risk_manager.halt("Previous strategy position requires review before Wide Swings entries")
         if (config.strategy.name in {"macro_donchian_ema72", "dynamic_regime", "macro_trend_pullback"} and any(
                 position.route != "manual_operator"
                 and position.exit_policy not in {"ema72_signal", "downtrend_rsi_recovery", "ema36_signal"}
@@ -546,10 +552,39 @@ class TradingBot:
         )
         self._send_notification_background(message, f"BUY Setup: {signal.symbol}")
 
+    def _analyze_wide_swings(self, symbol):
+        stamp = self.strategy.cutoff - wide_swings.HOUR
+        if self._last_analyzed_candle.get(symbol) == stamp:
+            return
+        signal = self.strategy.signals[symbol]
+        if symbol in self.risk_manager.open_positions:
+            signal = TradeSignal(Signal.HOLD, symbol, 0., "Monitoring existing spot position", signal.indicators)
+        elif signal.signal == Signal.BUY and int(time.time()*1000)-self.strategy.cutoff > wide_swings.ENTRY_WINDOW:
+            signal = TradeSignal(Signal.HOLD, symbol, 0., "Rebound passed the five-minute entry window", signal.indicators)
+        self._last_analyzed_candle[symbol] = stamp
+        self.last_signals[symbol] = {
+            "signal":signal.signal.value, "reason":signal.reason, "confidence":signal.confidence,
+            "indicators":signal.indicators, "timestamp":datetime.now(timezone.utc).isoformat(),
+        }
+        self.risk_manager.store.append_event("market_check", {
+            **self.last_signals[symbol], "symbol":symbol, "timeframe":"1h", "candle_timestamp":stamp,
+        })
+        if signal.signal == Signal.BUY:
+            key = f"wide-swings:{signal.indicators['settlement_ms']}"
+            if self.risk_manager.store.is_known_client_order(self._client_order_id(symbol,"buy",key)):
+                return
+            try:
+                self._notify_buy_setup(signal)
+            except Exception:
+                logger.warning("Wide Swings alert unavailable for %s", symbol)
+            self._handle_buy_signal(signal, key)
+
     def analyze_market(self, symbol: str):
         """
         Analyze a single trading pair and potentially execute a trade.
         """
+        if getattr(self.config.strategy, "name", "") == "wide_swings":
+            return self._analyze_wide_swings(symbol)
         # Fetch market data
         ohlcv = self.exchange.fetch_closed_ohlcv(
             symbol,
@@ -3054,6 +3089,13 @@ class TradingBot:
                 logger.warning("Could not record entry block for %s", symbol)
             return None
 
+        wide_candidate = not is_manual_operator and getattr(self.config.strategy, "name", "") == "wide_swings"
+        if wide_candidate:
+            if (not self._verified_demo_mode() or indicators.get("route") != "wide_swings"
+                    or indicators.get("strategy") != "wide_swings" or symbol not in wide_swings.PAIRS):
+                return block_entry("Wide Swings requires a verified Binance Spot Demo signal")
+            if not 0 <= int(time.time()*1000)-indicators["candle_ms"]-wide_swings.HOUR <= wide_swings.ENTRY_WINDOW:
+                return block_entry("Stale Wide Swings signal")
         # Get current portfolio value
         usdt_balance = self.exchange.get_usdt_balance()
         if usdt_balance <= 0:
@@ -3090,6 +3132,7 @@ class TradingBot:
             "macro_donchian_ema72": "uptrend",
             "macro_trend_pullback": "uptrend",
             "downtrend_rsi_recovery_testnet": "downtrend",
+            "wide_swings": "wide_swings",
         }.get(candidate_strategy_id, "legacy")
         can_trade, reason = self.risk_manager.can_open_position(
             symbol, entry_equity, route=entry_route
@@ -3137,7 +3180,7 @@ class TradingBot:
             profile_name == "dynamic_regime" and candidate_strategy == "macro_trend_pullback"
         ))
         recovery_candidate = not operator_entry and profile_name == "dynamic_regime" and candidate_strategy == "downtrend_rsi_recovery_testnet"
-        managed_candidate = ema72_candidate or pullback_candidate or recovery_candidate
+        managed_candidate = ema72_candidate or pullback_candidate or recovery_candidate or wide_candidate
         # Reserve headroom under the 0.20% strategy cap for entry fees and
         # rounded exchange quantities before the post-fill risk validation.
         risk_multiplier = 0.20 if recovery_candidate else 1.0
@@ -3154,7 +3197,11 @@ class TradingBot:
                 )
                 return block_entry("Paper and public Spot prices differ beyond the configured limit.")
         swing_low = None
-        if managed_candidate:
+        if wide_candidate:
+            if not math.isfinite(atr) or atr <= 0:
+                return block_entry("Wide Swings volatility unavailable")
+            stop_loss_price = wide_swings.stop_price(current_price,atr)
+        elif managed_candidate:
             try:
                 swing_low = float(signal.indicators["swing_low_5"])
                 if not math.isfinite(swing_low) or swing_low <= 0:
@@ -3170,7 +3217,7 @@ class TradingBot:
         amount = self.risk_manager.calculate_position_size(
             entry_equity, current_price, stop_loss_price,
             risk_multiplier=risk_multiplier,
-            entry_fee_rate=0.001 if recovery_candidate else 0.0,
+            entry_fee_rate=wide_swings.FEE if wide_candidate else 0.001 if recovery_candidate else 0.0,
         )
         custom_quote_amount = indicators.get("manual_custom_quote_amount")
         if is_manual_operator and custom_quote_amount is not None:
@@ -3202,6 +3249,11 @@ class TradingBot:
             # quantity to both existing caps instead of discarding a valid
             # signal when that small price difference crosses a cap boundary.
             fee_rate = Decimal("0.001") if recovery_candidate else Decimal("0")
+            if wide_candidate:
+                fee_rate = Decimal(str(wide_swings.FEE))
+                close = indicators["close"]
+                if abs(float(best_ask)/close-1)*10000 > self.config.max_signal_fill_divergence_bps:
+                    return block_entry("Wide Swings ask moved too far from the signal close")
             # Use the smaller basis for both preflight and fill validation.
             # Existing positions still count toward managed equity and exposure.
             risk_cap = (
@@ -3210,6 +3262,14 @@ class TradingBot:
                 / Decimal(100) * Decimal(str(risk_multiplier))
             )
             exposure_cap = Decimal(str(entry_equity)) * Decimal(str(self.config.risk.position_size_pct)) / Decimal(100)
+            if wide_candidate:
+                invested = sum(pos.amount*self.exchange.get_current_price(pair)
+                               for pair,pos in self.risk_manager.open_positions.items())
+                entry_equity = min(entry_equity,usdt_balance+invested)
+                budget = wide_swings.exposure_budget(self.risk_manager,entry_equity,invested,indicators["wide_market"])
+                exposure_cap = min(exposure_cap,Decimal(str(budget)))
+                if exposure_cap <= 0:
+                    return block_entry("Wide Swings portfolio limit reached")
             risk_per_unit = abs(Decimal(str(current_price)) - Decimal(str(stop_loss_price))) + Decimal(str(current_price)) * fee_rate
             if risk_per_unit <= 0 or risk_cap <= 0 or exposure_cap <= 0:
                 logger.info("Entry blocked for %s: configured risk or exposure budget is unavailable", symbol)
@@ -3276,6 +3336,8 @@ class TradingBot:
             logger.warning("Entry blocked for %s because preflight failed (%s)", symbol, type(exc).__name__)
             return block_entry(manual_order_error_message(exc, stage="Order pre-check"))
 
+        if wide_candidate and int(time.time()*1000)-indicators["candle_ms"]-wide_swings.HOUR > wide_swings.ENTRY_WINDOW:
+            return block_entry("Wide Swings signal expired during execution checks")
         # Check minimum order
         cost = amount * Decimal(str(current_price))
 
@@ -3363,7 +3425,10 @@ class TradingBot:
             strategy_stop_adjusted_after_fill = False
             actual_stop_loss = stop_loss_price
             actual_take_profit = None
-            if managed_candidate:
+            if wide_candidate:
+                actual_stop_loss = wide_swings.stop_price(fill_price,atr)
+                actual_take_profit = wide_swings.target_price(fill_price,actual_stop_loss)
+            elif managed_candidate:
                 proposed_stop = max(float(swing_low), fill_price * 0.96)
                 if not math.isfinite(proposed_stop) or proposed_stop <= 0:
                     self.risk_manager.halt(f"Candidate stop became invalid after fill for {symbol}; manual reconciliation required")
@@ -3402,7 +3467,8 @@ class TradingBot:
                     entry_fee_quote=entry_fee_quote,
                     stop_loss_override=actual_stop_loss if managed_candidate else None,
                     take_profit_override=actual_take_profit if managed_candidate else None,
-                    exit_policy=("downtrend_rsi_recovery" if recovery_candidate
+                    exit_policy=("wide_swings" if wide_candidate
+                                 else "downtrend_rsi_recovery" if recovery_candidate
                                  else "ema72_signal" if ema72_candidate
                                  else "ema36_signal" if pullback_candidate
                                  else "risk_managed"),
@@ -3877,7 +3943,7 @@ class TradingBot:
         """Check all open positions for Trailing SL, Breakeven, and TP triggers."""
         # 1. Sync any tightened break-even or trailing stops to Binance exchange (F-05)
         for sym, pos in list(self.risk_manager.open_positions.items()):
-            if pos.exit_policy in {"ema72_signal", "downtrend_rsi_recovery", "ema36_signal"}:
+            if pos.exit_policy in {"ema72_signal", "downtrend_rsi_recovery", "ema36_signal", "wide_swings"}:
                 continue
             if pos.stop_policy == "operator_no_stop":
                 continue
@@ -5374,6 +5440,8 @@ class TradingBot:
                 float(equity), account_reconciled=self._last_reconciliation_ok
             ):
                 logger.error("Equity risk circuit breaker is active: %s", self.risk_manager._halt_reason)
+            elif self._last_reconciliation_ok and getattr(self.config.strategy, "name", "") == "wide_swings":
+                wide_swings.record_drawdown(self.risk_manager,float(equity))
         except Exception:
             # If exchange reconciliation already stopped trading, preserve that
             # actionable root cause instead of replacing it with this secondary
@@ -5412,7 +5480,18 @@ class TradingBot:
                 return False
 
             analysis_failed = False
-            for configured_symbol in self.config.strategy.trading_pairs:
+            pairs = self.config.strategy.trading_pairs
+            if getattr(self.config.strategy, "name", "") == "wide_swings":
+                if not self._verified_demo_mode():
+                    logger.error("Wide Swings requires Binance Spot Demo")
+                    return False
+                try:
+                    pairs = self.strategy.prepare(self.exchange)
+                except Exception as exc:
+                    self.last_signals = {}
+                    logger.error("Wide Swings data unavailable (%s). Entries skipped.",type(exc).__name__)
+                    return False
+            for configured_symbol in pairs:
                 if self.risk_manager._is_halted:
                     logger.error("Remaining symbols skipped because trading is halted: %s", self.risk_manager._halt_reason)
                     break

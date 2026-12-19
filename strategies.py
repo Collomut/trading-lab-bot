@@ -897,6 +897,9 @@ def get_strategy(
     ema72_max_atr_pct: float = 2.5,
 ):
     """Factory function to get a strategy by name."""
+    if name == "wide_swings":
+        from wide_swings import WideSwings
+        return WideSwings()
     strategies = {
         "ema_crossover": EMA_Crossover_Strategy,
         "rsi_mean_reversion": RSI_Mean_Reversion_Strategy,
