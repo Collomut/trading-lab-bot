@@ -7,6 +7,19 @@
   <link rel="stylesheet" href="/assets/app.css?v=m13">
   <script src="/assets/app.js?v=m13" defer></script>
   <style>
+    #paper-lab { border-top:3px solid var(--chart-accent); }
+    #paper-lab[hidden], #lab-pages[hidden] { display:none; }
+    #paper-lab p { line-height:1.55; margin:8px 0; }
+    #lab-result { font-weight:600; font-variant-numeric:tabular-nums; }
+    #fund-lab-rows tr:last-child { background:color-mix(in srgb,var(--chart-accent) 9%,transparent); }
+    #paper-lab details { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+    #paper-lab summary { font-weight:600; cursor:pointer; }
+    .lab-filters { display:flex; flex-wrap:wrap; gap:12px; font-size:14px; }
+    .lab-filters label { max-width:100%; }
+    .lab-filters select { background:var(--paper); color:inherit; font:inherit; max-width:100%;
+      padding:7px; border-radius:8px; border:1px solid var(--line); }
+    #lab-pages { margin-top:12px; }
+    #lab-pages button:disabled { opacity:.5; cursor:default; }
     #execution-panel { border-left:3px solid var(--chart-accent); padding:14px 18px; }
     #execution-panel summary { cursor:pointer; font-weight:600; line-height:1.6; }
     #execution-panel summary:focus-visible { outline:2px solid var(--chart-accent); }
@@ -62,12 +75,54 @@
     <div class="funding-controls" role="group" aria-label="Compare Wide Swings with">
       <button type="button" data-pair="restricted" aria-pressed="true">Demo rules</button>
       <button type="button" data-pair="main" aria-pressed="false">Original replay</button>
+      <button type="button" data-pair="experiment" aria-pressed="false">Experiment</button>
+      <button type="button" data-pair="control" aria-pressed="false">Matched control</button>
       <button type="button" data-pair="active" aria-pressed="false">Half-size</button>
     </div>
   </header>
   <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
   <p class="help" id="fund-review"></p>
   <p class="help"><a href="/">Spot Demo account and controls</a> · <span id="demo-closes">Checking prior Trial Demo history…</span></p>
+  <section id="paper-lab" class="card analytics-section" aria-labelledby="lab-title" hidden>
+    <div class="analytics-heading">
+      <h2 id="lab-title">What changed after fees?</h2>
+      <div class="funding-controls" role="group" aria-label="Strategy for account comparison">
+        <button type="button" data-lab-role="lead" aria-pressed="true">Wide Swings</button>
+        <button type="button" data-lab-role="comparison" aria-pressed="false">Trial</button>
+      </div>
+    </div>
+    <p id="lab-result" aria-live="polite"></p>
+    <div class="analytics-table-wrap" id="fund-lab-table">
+      <table><thead><tr><th>Paper account</th><th>Closes</th><th>Net after fees</th><th>Max drop</th><th>Open estimate</th><th>Balance incl. open</th></tr></thead>
+        <tbody id="fund-lab-rows"></tbody></table>
+    </div>
+    <p id="fund-lab-message" class="help"></p>
+    <p id="lab-method" class="help"></p>
+    <details id="miss-study">
+      <summary>Missed trades · estimated outcomes</summary>
+      <p class="help">Each row tests a separate 100 USDT buy at the signal hour, with the same simulated fills, stops and fees.
+        A partial fill uses 25 USDT. Net appears only after a simulated sale. These overlapping tests never enter the balances.
+        Recorded partial fills and orders awaiting confirmation stay in the Demo audit.</p>
+      <div class="lab-filters">
+        <label>Source <select id="lab-source">
+          <option value="recorded">Recorded Demo misses</option>
+          <option value="modeled">Demo replay skips</option>
+          <option value="control">Matched control</option>
+          <option value="experiment">Experiment</option>
+        </select></label>
+        <label>Reason <select id="lab-reason"><option value="">All reasons</option></select></label>
+      </div>
+      <p id="fund-shadow-message" class="help" role="status"></p>
+      <div class="analytics-table-wrap" id="fund-shadow-table" hidden>
+        <table><thead><tr><th>Market</th><th>Signal · Kigali</th><th>Reason</th><th>Simulated buy</th><th>Outcome</th><th>Net after fees</th></tr></thead>
+          <tbody id="fund-shadow-rows"></tbody></table>
+      </div>
+      <div class="funding-controls" id="lab-pages" hidden>
+        <button type="button" id="lab-prev">Previous</button>
+        <button type="button" id="lab-next">Next</button>
+      </div>
+    </details>
+  </section>
   <section id="execution-panel" class="card analytics-section" aria-label="Demo execution">
     <h2>Missed trades</h2>
     <p id="demo-counts" role="status">Checking recorded orders…</p>
@@ -365,7 +420,10 @@ new ResizeObserver(drawHistory).observe($('fund-chart').parentElement);
 new MutationObserver(drawHistory).observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
 
 function showScenarios(data, target = 'fund-scenarios', roles = ['lead','comparison']) {
-  const rows = scenarios.map(([id,name]) => {
+  const lab = target === 'fund-scenarios' && ['control','experiment'].includes(pairKey);
+  const cases = lab ? [['standard','Standard · 0.25% per side'],['stress','4 min entry · 0.50% per side'],
+    ['delayed','5 min entry · 0.50% per side, worse fills']] : scenarios;
+  const rows = cases.map(([id,name]) => {
     const row = document.createElement('tr');
     const title = document.createElement('th');
     title.scope = 'row';
@@ -377,7 +435,7 @@ function showScenarios(data, target = 'fund-scenarios', roles = ['lead','compari
       const risk = document.createElement('small');
       const values = data?.[id]?.[key];
       net.textContent = values ? booked(values.closed_net) : '—';
-      risk.textContent = values ? percent(values.drawdown_pct) + ' drop' : '';
+        risk.textContent = values ? values.closes + ' closed · ' + percent(values.drawdown_pct) + ' drop' : '';
       if (values?.open_count) risk.textContent += ' · ' + booked(values.open_net) + ' open estimate';
       if (values?.open_count === 0 && values?.closes === 0) net.textContent = 'No trades';
       cell.append(net,risk);
@@ -528,10 +586,88 @@ function showExecution(pair) {
   showRows('modeled',pair.skips.map(row),pair.skip_count > 100 ? 'Latest 100 skips.' :
     pair.skip_count ? '' : 'No simulated skips.');
 }
+let labRole = 'lead';
+let labPage = 0;
+const perPage = 20;
+function renderMisses() {
+  const role = labRole === 'lead' ? 'Wide Swings' : 'Trial';
+  const source = $('lab-source').value;
+  const all = (statement?.restricted?.lab?.missed ?? []).filter(x => x.strategy === role && x.source === source);
+  const reasons = $('lab-reason');
+  const keep = reasons.value;
+  const distinct = [...new Set(all.map(x => x.reason))].sort();
+  reasons.replaceChildren(new Option('All reasons',''), ...distinct.map(r => new Option(r,r)));
+  if (distinct.includes(keep)) reasons.value = keep;
+  const list = all.filter(x => !reasons.value || x.reason === reasons.value);
+  labPage = Math.max(0,Math.min(labPage, Math.ceil(list.length/perPage)-1));
+  const start = labPage*perPage;
+  const shown = list.slice(start,start+perPage);
+  const closed = list.filter(x => x.outcome.state === 'Closed');
+  const wins = closed.filter(x => x.outcome.net > 0).length;
+  const losses = closed.filter(x => x.outcome.net < 0).length;
+  const pending = list.filter(x => x.outcome.state === 'Still open').length;
+  const msg = list.length ? role+' · '+(start+1)+'–'+(start+shown.length)+' of '+list.length+
+    ' · '+closed.length+' closed · '+wins+' won · '+losses+' lost · '+pending+' still open' :
+    'No matching skips for '+role+' in this source.';
+  showRows('shadow',shown.map(x => [x.symbol,localTime(x.at),x.reason,
+    x.outcome.filled ? amount(x.outcome.filled) : '—',
+    x.outcome.closed ? 'Closed '+localTime(x.outcome.closed) : x.outcome.state,
+    x.outcome.net == null ? '—' : booked(x.outcome.net)]),msg);
+  $('lab-pages').hidden = list.length <= perPage;
+  $('lab-prev').disabled = labPage === 0;
+  $('lab-next').disabled = start+shown.length >= list.length;
+}
+function showLab() {
+  const demo = statement?.restricted;
+  const lab = demo?.lab;
+  $('paper-lab').hidden = !lab || pairKey === 'active';
+  if (!lab) {
+    showRows('lab',[], '');
+    showRows('shadow',[], '');
+    put('lab-result','');
+    return;
+  }
+  const group = [['Demo rules',demo],['Matched control',lab.control],['Experiment',lab.experiment]];
+  const original = statement.main;
+  const aligned = original && Date.parse(original.start) === Date.parse(demo.start)
+    && Date.parse(original.end) === Date.parse(demo.end);
+  if (aligned) group.unshift(['Original', original]);
+  showRows('lab',group.map(([label,pair]) => {
+    const m = pair[labRole];
+    return [label,m.closes,booked(m.closed_net),percent(m.drawdown_pct),booked(m.open_net),amount(m.balance)];
+  }), aligned ? 'Same hours · 10,000 USDT each. Original assumes full purchases. Demo rules use recorded fills when available.' :
+    'The original replay has a different or unavailable period and is excluded from this table.');
+  const test = lab.experiment[labRole], ref = lab.control[labRole];
+  const change = test.closes-ref.closes;
+  const name = labRole === 'lead' ? 'Wide Swings' : 'Trial';
+  put('lab-result',name+' · '+(test.closes || ref.closes ?
+    'Experiment vs control · '+booked(test.closed_net-ref.closed_net)+' after fees · '+
+    (change === 0 ? 'Same number of closes' : Math.abs(change)+(change > 0 ? ' more' : ' fewer')+' closed')+
+    ' · Drawdown change '+signed.format(test.drawdown_pct-ref.drawdown_pct)+' percentage points' :
+    'Waiting for the first closed trade in either simulation.'));
+  put('lab-method','Control reserves manual holdings at the Demo correlation limit ('+percent(lab.correlation*100)+
+    '). Experiment uses its own balance and a 95% limit. Both use the same hourly prices, simulated missed and partial fills, and loss protections. '+
+    'Delays are estimates using hourly prices. Each replay starts fresh at the beginning of the displayed period, up to 30 days.');
+  renderMisses();
+}
+for (const button of document.querySelectorAll('[data-lab-role]')) {
+  button.addEventListener('click', () => {
+    labRole = button.dataset.labRole;
+    for (const other of document.querySelectorAll('[data-lab-role]')) other.setAttribute('aria-pressed', String(button === other));
+    labPage = 0;
+    showLab();
+  });
+}
+for (const key of ['lab-reason','lab-source']) $(key).addEventListener('change', () => { labPage=0; renderMisses(); });
+$('lab-prev').addEventListener('click', () => { labPage--; renderMisses(); });
+$('lab-next').addEventListener('click', () => { labPage++; renderMisses(); });
 function renderPair() {
-  const pair = statement?.[pairKey];
+  const current = ['experiment','control'].includes(pairKey);
+  const pair = current ? statement?.restricted?.lab?.[pairKey] : statement?.[pairKey];
   showExecution(pair);
   showMatched(pair?.lead_name === 'Wide Swings' ? pair : null);
+  showLab();
+  if (current && !pair) put('fund-period','Paper experiment unavailable. Waiting for verified inputs from the dashboard.');
   for (const button of document.querySelectorAll('[data-pair]')) {
     button.setAttribute('aria-pressed', String(button.dataset.pair === pairKey));
   }

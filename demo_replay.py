@@ -379,7 +379,7 @@ def replay(tape, evidence, config, role, scenario):
                 closed_trades=closed[::-1][:50]), curve, misses
 
 
-def compare(data, store, config, window):
+def compare(data, store, config, window, *, include_lab=False):
     tape = Tape(data)
     if tape.end != ms(window["end"]) or tape.start < ms(window["start"]):
         raise ValueError("Stale input window")
@@ -401,4 +401,12 @@ def compare(data, store, config, window):
             out["skips"], out["skip_count"] = missed[:100], len(missed)
             out["history"] = [[tape.start, INITIAL, 0., INITIAL, 0.]] + [
                 [tape.start+(i+1)*H, *a, *b] for i,(a,b) in enumerate(zip(runs[0][1], runs[1][1]))]
+    if include_lab:
+        try:
+            from paper_lab import build_lab
+            out["lab"] = build_lab(tape, evidence, config, out, missed)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Paper experiment unavailable")
+            out["lab"] = None
     return out

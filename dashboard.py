@@ -713,7 +713,8 @@ class WebDashboard:
                     if tape:
                         from demo_replay import compare
                         data["restricted"] = await asyncio.to_thread(
-                            compare, tape, self.bot.risk_manager.store, self.config, data["main"])
+                            compare, tape, self.bot.risk_manager.store, self.config, data["main"],
+                            include_lab=True)
             except Exception:
                 logger.exception("Trial Demo comparison unavailable")
         return web.json_response(data, headers=headers)
