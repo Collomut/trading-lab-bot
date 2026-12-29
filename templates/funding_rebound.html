@@ -65,24 +65,84 @@
       .funding-kpi p { grid-column:1 / -1; }
       #fund-chart { height:220px; }
     }
+    main [hidden] {display:none!important}
+    .lab-link {color:var(--chart-accent);font-weight:650;text-decoration:none;padding:9px 14px;border:1px solid var(--line);border-radius:10px;background:var(--paper)}
+    .views {border-bottom:1px solid var(--line);padding:0 0 15px;margin:0 0 22px}
+    .views button {padding:10px 16px;font-weight:600;transition:background .18s,color .18s}
+    #actual-title,#research>h2,#archive>h2,#comparison-title {font-size:19px;margin:16px 0 4px}
+    .actual-kpis {grid-template-columns:repeat(4,minmax(0,1fr))}
+    #reason-bars {display:grid;gap:12px;margin:18px 0 24px}
+    .reason {display:grid;grid-template-columns:minmax(120px,1fr) 3fr 40px;align-items:center;gap:12px;font-size:14px}
+    .reason meter {width:100%;height:15px;accent-color:var(--chart-accent);background:none}
+    .reason meter::-webkit-meter-bar {background:var(--soft);border:0}
+    .reason meter::-webkit-meter-optimum-value {background:var(--chart-accent)}
+    .reason meter::-moz-meter-bar {background:var(--chart-accent)}
+    #fund-actual-table {max-height:340px;overflow:auto}
+    #actual,#research,#simulations,#archive {min-width:0}
+    @media(max-width:850px){.actual-kpis,.views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.views button{padding:9px 4px}}
+    @media(max-width:550px){.actual-kpis{grid-template-columns:1fr}.reason{grid-template-columns:1.2fr 1fr 28px}}
+    @media(prefers-reduced-motion:no-preference){@keyframes appear{from{opacity:.4;transform:translateY(4px)}}#actual,#research,#archive,#simulations{animation:appear .2s ease-out}}
   </style>
 </head>
 <body>
 <!--PAPER_NAV-->
 <main class="container">
-  <header class="page-head"><div><div class="eyebrow">Funding Rebound · Simulations</div><h1>Experiments</h1>
-    <p class="intro">Wide Swings and Trial · 10,000 simulated USDT each. Demo orders stay separate.</p></div>
-    <div class="funding-controls" role="group" aria-label="Compare Wide Swings with">
-      <button type="button" data-pair="restricted" aria-pressed="true">Demo rules</button>
-      <button type="button" data-pair="main" aria-pressed="false">Original replay</button>
-      <button type="button" data-pair="experiment" aria-pressed="false">Experiment</button>
-      <button type="button" data-pair="control" aria-pressed="false">Matched control</button>
-      <button type="button" data-pair="active" aria-pressed="false">Half-size</button>
-    </div>
+  <header class="page-head"><div><div class="eyebrow">Wide Swings · Spot Demo</div><h1>Experiments</h1>
+    <p class="intro">Follow actual orders, compare paper accounts and check execution quality.</p></div>
+    <a class="lab-link" target="_blank" rel="noopener noreferrer" href="https://v1-profit-observer-production.up.railway.app/">Strategy checks ↗</a>
   </header>
-  <p class="help" id="fund-period" role="status">Reading the latest completed hour…</p>
-  <p class="help" id="fund-review"></p>
-  <p class="help"><a href="/">Spot Demo account and controls</a> · <span id="demo-closes">Checking prior Trial Demo history…</span></p>
+  <div class="funding-controls views" role="group" aria-label="Experiment views">
+    <button type="button" data-view="demo" aria-pressed="true">Demo activity</button>
+    <button type="button" data-view="matched" aria-pressed="false">Strategy comparison</button>
+    <button type="button" data-view="execution" aria-pressed="false">Execution research</button>
+    <button type="button" data-view="archive" aria-pressed="false">Research history</button>
+  </div>
+  <section id="actual" aria-labelledby="actual-title">
+    <h2 id="actual-title">Wide Swings orders</h2>
+    <p class="help" id="actual-period" role="status">Reading the Demo order history…</p>
+    <div class="funding-kpis actual-kpis">
+      <div class="card funding-kpi"><h2>Orders submitted</h2><strong id="actual-orders">—</strong><p class="help" id="actual-signals"></p></div>
+      <div class="card funding-kpi"><h2>Orders filled</h2><strong id="actual-fills">—</strong><p class="help">Includes partial purchases</p></div>
+      <div class="card funding-kpi"><h2>Verified closes</h2><strong id="actual-closes">—</strong><p id="actual-assist" class="help"></p></div>
+      <div class="card funding-kpi"><h2>Net after fees</h2><strong id="actual-net">—</strong><p class="help">Verified closes only</p></div>
+    </div>
+    <section class="card analytics-section"><h2>Where orders stopped</h2>
+      <p class="help" id="actual-summary"></p><div id="reason-bars"></div>
+      <div class="analytics-table-wrap" id="fund-actual-table" hidden>
+        <table><thead><tr><th>Market</th><th>Kigali time</th><th>Result</th></tr></thead><tbody id="fund-actual-rows"></tbody></table>
+      </div><p id="fund-actual-message" class="help"></p>
+    </section>
+    <p class="help"><a href="/">Open positions and account controls</a> · <span id="demo-closes"></span></p>
+  </section>
+  <section id="research" hidden>
+    <h2>Price and quantity checks</h2>
+    <p class="help" id="research-time" role="status">Checking the latest 12-hour review…</p>
+    <div class="card analytics-section">
+      <div class="eyebrow">Read-only study · No orders</div>
+      <h2>Is it worth paying up to 0.10% more?</h2>
+      <p class="help">The test requires twice the desired quantity on offer within the price cap. Quotes older than half a second are excluded. Reviews run at 02:40 and 14:40 Kigali time.</p>
+      <div class="analytics-table-wrap" id="fund-study-table" hidden>
+        <table><thead><tr><th>Delay</th><th>Full buys</th><th>Partial</th><th>Unfilled / late</th><th>Kept bid</th><th>Unresolved</th><th>Closes</th><th>Net USDT</th></tr></thead><tbody id="fund-study-rows"></tbody></table>
+      </div>
+      <p id="fund-study-message" class="help"></p>
+      <p class="help">These are simulated purchases only. Net covers closed test purchases. Unresolved observations can include a partial buy with no confirmed sale. A dash means there is no result to score.</p>
+    </div>
+  </section>
+  <section id="archive" hidden>
+    <h2>Research history</h2>
+    <p class="help">Compare earlier rules or <a target="_blank" rel="noopener noreferrer" href="https://v1-profit-observer-production.up.railway.app/#trend-check">read the trend test on Strategy checks ↗</a>.</p>
+    <div class="funding-controls" role="group" aria-label="Archived paper accounts">
+      <button type="button" data-pair="main" aria-pressed="false">Original replay</button>
+      <button type="button" data-pair="experiment" aria-pressed="false">Relaxed rules</button>
+      <button type="button" data-pair="active" aria-pressed="false">Half-size</button>
+      <button type="button" data-pair="restricted" aria-pressed="false">Demo rules replay</button>
+    </div>
+  </section>
+  <div id="simulations" hidden>
+    <h2 id="comparison-title">Matched control</h2>
+    <p class="help" id="comparison-note"></p>
+    <p class="help" id="fund-period" role="status"></p>
+    <p class="help" id="fund-review"></p>
   <section id="paper-lab" class="card analytics-section" aria-labelledby="lab-title" hidden>
     <div class="analytics-heading">
       <h2 id="lab-title">What changed after fees?</h2>
@@ -108,7 +168,7 @@
           <option value="recorded">Recorded Demo misses</option>
           <option value="modeled">Demo replay skips</option>
           <option value="control">Matched control</option>
-          <option value="experiment">Experiment</option>
+          <option value="experiment">Relaxed rules</option>
         </select></label>
         <label>Reason <select id="lab-reason"><option value="">All reasons</option></select></label>
       </div>
@@ -198,6 +258,7 @@
       </div>
     </section>
   </div>
+  <div id="archived-studies" hidden>
   <details class="card analytics-section" id="fund-delay-guard" hidden>
     <summary>Delayed entries · Paper stress test</summary>
     <p class="help">After a delay of at least two hours, the guard cuts orders to a quarter when the market is down at least 1% over 48 hours and the signal price has moved at least 0.25%. Standard fills use normal sizing.</p>
@@ -228,6 +289,7 @@
     </div>
     <p class="help" id="fund-entry-trim-balances"></p>
   </details>
+  </div>
   <section class="card analytics-section">
     <h2>Open paper positions</h2>
     <p id="fund-open-message" class="help">Waiting for paper account data.</p>
@@ -246,6 +308,7 @@
         <tbody id="fund-closed-rows"></tbody></table>
     </div>
   </section>
+  </div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -560,7 +623,50 @@ function showMatched(matched) {
     total > trades.length ? 'Showing the latest closes from each account.' : '');
 }
 let statement = null;
-let pairKey = 'restricted';
+let pairKey = 'control';
+let view = 'demo';
+let archivePair = 'main';
+function showDemo(data) {
+  const audit=data?.wide_audit;
+  const available=Boolean(audit?.checks);
+  put('actual-period', available ? 'Wide Swings checks only · Account history from '+localTime(data.start)+' through '+localTime(data.end)+' Kigali'+(data.delayed?' · Delayed':'') : 'Wide Swings order records unavailable.');
+  put('actual-orders',available ? audit.submitted : '—');
+  put('actual-signals',available ? audit.signals+' buy signals' : '');
+  put('actual-fills',available ? audit.filled : '—');
+  put('actual-closes',available ? audit.actual_closes : '—');
+  put('actual-assist',available ? audit.assisted+' manually assisted' : '');
+  put('actual-net',available ? booked(audit.actual_net) : '—');
+  put('actual-summary',available ? audit.missed+' signals without a confirmed purchase. Partial purchases are included in fills.' : 'No simulation substituted.');
+  const bars=$('reason-bars');
+  bars.replaceChildren();
+  if(available) for(const [reason,count] of Object.entries(audit.reasons).sort((a,b)=>b[1]-a[1])){
+    const row=document.createElement('div'), label=document.createElement('span'), meter=document.createElement('meter'), value=document.createElement('b');
+    row.className='reason'; label.textContent=reason; value.textContent=count;
+    meter.max=Math.max(audit.signals,1);meter.value=count;meter.setAttribute('aria-label',reason);
+    row.append(label,meter,value);bars.append(row);
+  }
+  showRows('actual',available ? audit.rows.map(x=>[x.symbol,localTime(x.at),x.reason]) : [],
+      available && audit.rows.length ? 'Latest missed or partial purchases · newest first' : '');
+}
+async function review(){
+  try {
+    const res=await fetch('/api/experiments/execution',{cache:'no-store',signal:AbortSignal.timeout(6500)});
+    if(!res.ok) throw Error();
+    const info=await res.json(), c=info.coverage;
+    const late=Date.now()-info.cutoff>13*3600000;
+    put('research-time',(late?'Last available review · ':'Reviewed ')+localTime(info.cutoff)+' Kigali · '+c.all_eight+' of '+c.expected+' windows covered all eight markets'
+      +(c.missing?' · '+c.missing+' incomplete':'')+(late?' · Check for a delayed or completed study.':''));
+    const cases=[['ordinary','0.5 seconds'],['delayed','30 seconds'],['severe','90 seconds']];
+    const rows=cases.map(([k,label])=>{
+      const v=info.cases[k];
+      return [label,v.full,v.partial,v.unfilled,v.unchanged,v.unresolved,v.closes,v.net==null?'—':signed.format(v.net)];
+    });
+    showRows('study',rows,rows.some(r=>r[6]) ? 'Entry study only. Full portfolio risk is still unverified.' : 'No verified test closes yet. Profitability is unknown.');
+  } catch {
+    put('research-time','The last review could not be retrieved.');
+    showRows('study',[],'No estimated figures substituted. The page retries automatically.');
+  }
+}
 function showExecution(pair) {
   const audit = pair?.audit;
   $('execution-panel').hidden = pairKey !== 'restricted';
@@ -620,14 +726,14 @@ function renderMisses() {
 function showLab() {
   const demo = statement?.restricted;
   const lab = demo?.lab;
-  $('paper-lab').hidden = !lab || pairKey === 'active';
+  $('paper-lab').hidden = !lab || view !== 'archive' || pairKey === 'active';
   if (!lab) {
     showRows('lab',[], '');
     showRows('shadow',[], '');
     put('lab-result','');
     return;
   }
-  const group = [['Demo rules',demo],['Matched control',lab.control],['Experiment',lab.experiment]];
+  const group = [['Demo rules',demo],['Matched control',lab.control],['Relaxed rules',lab.experiment]];
   const original = statement.main;
   const aligned = original && Date.parse(original.start) === Date.parse(demo.start)
     && Date.parse(original.end) === Date.parse(demo.end);
@@ -641,12 +747,12 @@ function showLab() {
   const change = test.closes-ref.closes;
   const name = labRole === 'lead' ? 'Wide Swings' : 'Trial';
   put('lab-result',name+' · '+(test.closes || ref.closes ?
-    'Experiment vs control · '+booked(test.closed_net-ref.closed_net)+' after fees · '+
+    'Relaxed rules vs control · '+booked(test.closed_net-ref.closed_net)+' after fees · '+
     (change === 0 ? 'Same number of closes' : Math.abs(change)+(change > 0 ? ' more' : ' fewer')+' closed')+
     ' · Drawdown change '+signed.format(test.drawdown_pct-ref.drawdown_pct)+' percentage points' :
     'Waiting for the first closed trade in either simulation.'));
   put('lab-method','Control reserves manual holdings at the Demo correlation limit ('+percent(lab.correlation*100)+
-    '). Experiment uses its own balance and a 95% limit. Both use the same hourly prices, simulated missed and partial fills, and loss protections. '+
+    '). The relaxed account ignores manual holdings and a 95% limit. Both use the same hourly prices, simulated missed and partial fills, and loss protections. '+
     'Delays are estimates using hourly prices. Each replay starts fresh at the beginning of the displayed period, up to 30 days.');
   renderMisses();
 }
@@ -662,6 +768,19 @@ for (const key of ['lab-reason','lab-source']) $(key).addEventListener('change',
 $('lab-prev').addEventListener('click', () => { labPage--; renderMisses(); });
 $('lab-next').addEventListener('click', () => { labPage++; renderMisses(); });
 function renderPair() {
+  const archive=view==='archive';
+  $('actual').hidden=view!=='demo';
+  $('research').hidden=view!=='execution';
+  $('archive').hidden=!archive;
+  $('simulations').hidden=!archive && view!=='matched';
+  $('archived-studies').hidden=!archive;
+  pairKey=archive?archivePair:'control';
+  for(const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed',String(b.dataset.view===view));
+  showDemo(statement?.restricted);
+  if ($('simulations').hidden) return;
+  put('comparison-title',archive ? ({main:'Original replay',restricted:'Demo rules replay',experiment:'Relaxed rules',active:'Half-size'})[pairKey] : 'Wide Swings vs Trial');
+  put('comparison-note', archive ? 'Historical simulations · Keep these results separate from Demo orders.' :
+    'Matched control · Each strategy starts with 10,000 USDT over the same hours. Manual holdings reserve cash and space. Hourly prices estimate fills, including missed and partial orders.');
   const current = ['experiment','control'].includes(pairKey);
   const pair = current ? statement?.restricted?.lab?.[pairKey] : statement?.[pairKey];
   showExecution(pair);
@@ -674,10 +793,22 @@ function renderPair() {
 }
 for (const button of document.querySelectorAll('[data-pair]')) {
   button.addEventListener('click', () => {
-    pairKey = button.dataset.pair;
+    archivePair = button.dataset.pair;
     renderPair();
   });
 }
+function routeView(){
+  const next=location.hash.slice(1);
+  view=['demo','matched','execution','archive'].includes(next)?next:'demo';
+  renderPair();
+}
+for(const b of document.querySelectorAll('[data-view]')) b.addEventListener('click',()=>{
+  if (location.hash!=='#'+b.dataset.view) location.hash=b.dataset.view;
+});
+window.addEventListener('hashchange',routeView);
+routeView();
+review();
+setInterval(review,60000);
 async function refresh() {
   try {
     const response = await fetch('/api/funding-rebound', {cache: 'no-store', signal: AbortSignal.timeout(15000)});

@@ -57,6 +57,7 @@ class Evidence:
         checks, events, orders, trades = records
         self.controls, self.manual, self.funds = [], [], []
         self.checks, self.blocks, self.orders = {}, {}, {}
+        self.check_roles = {}
         self.routes, self.exits, self.verified = {}, {}, {}
         self.start, self.end = start, end
         for row in sorted(events, key=lambda e: e["created_at"]):
@@ -83,6 +84,7 @@ class Evidence:
             sym = d["symbol"]
             wide = (d.get("indicators") or {}).get("strategy") == "wide_swings"
             self.routes[bar] = int(not wide)
+            self.check_roles.setdefault((bar, sym), int(not wide))
             self.checks.setdefault((bar, sym), (d.get("signal"), stamp, d.get("reason", "")))
         for o in orders:
             t = ms(o["created_at"])
@@ -142,9 +144,13 @@ class Evidence:
             return "Unverified fill", 0., None
         return ("Partial fill" if qty < amount else "Filled"), qty/amount, price
 
-    def audit(self):
+    def audit(self, role=None):
+        def selected(key):
+            return role is None or self.check_roles.get(key) == role
         counts, reasons, rows = Counter(), Counter(), []
         for key, (signal, stamp, reason) in sorted(self.checks.items(), reverse=True):
+            if not selected(key):
+                continue
             t, sym = key
             if signal != "BUY" and "five-minute entry window" not in str(reason):
                 continue
@@ -155,13 +161,15 @@ class Evidence:
             counts["filled" if fraction else "missed"] += 1
             if fraction < 1:
                 reasons[result] += 1
-                rows.append(dict(at=iso(stamp), symbol=sym, strategy=NAMES[self.routes[t]],
+                rows.append(dict(at=iso(stamp), symbol=sym, strategy=NAMES[self.check_roles[key]],
                                  reason=result, partial=bool(fraction)))
-        confirmed = [k for k in self.verified if k in self.checks and self.checks[k][0] == "BUY"]
+        confirmed = [k for k in self.verified if selected(k) and k in self.checks and self.checks[k][0] == "BUY"]
+        submitted = [k for k in self.orders if selected(k) and k in self.checks and self.checks[k][0] == "BUY"]
         return dict(signals=counts["signals"], filled=counts["filled"], missed=counts["missed"],
                     actual_closes=len(confirmed), actual_net=sum(self.verified[k] for k in confirmed),
                     assisted=sum(int(self.exits[k][2]) for k in confirmed),
-                    checks=len(self.checks), reasons=dict(reasons), rows=rows[:100])
+                    checks=sum(selected(k) for k in self.checks), submitted=len(submitted),
+                    reasons=dict(reasons), rows=rows[:100])
 
 
 class Tape:
@@ -387,7 +395,7 @@ def compare(data, store, config, window, *, include_lab=False):
     out = dict(start=iso(tape.start), end=iso(tape.end), sample_hours=tape.n,
                fee_rate=.0025, state="ready", selected=True, delayed=window["delayed"],
                lead_name="Wide Swings", comparison_name="Trial", scenarios={},
-               audit=evidence.audit())
+               audit=evidence.audit(), wide_audit=evidence.audit(0))
     for name in SCENARIOS:
         metrics = {}
         runs = [replay(tape, evidence, config, role, name) for role in (0,1)]

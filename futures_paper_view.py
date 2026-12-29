@@ -11,6 +11,37 @@ STATUS_URL = "https://v1-profit-observer-production.up.railway.app/status"
 PAPER_START_USDT = 10_000
 
 
+def execution_review(raw):
+    def count(n):
+        if type(n) is not int or not 0 <= n <= 100000:
+            raise ValueError("Invalid sample count")
+        return n
+    cutoff = raw["cutoff"]
+    if type(cutoff) is not int or not 0 < cutoff < 4102444800000:
+        raise ValueError("Invalid cutoff")
+    coverage = {k:count(raw["coverage"][k]) for k in ("all_eight","expected","missing")}
+    if coverage["all_eight"]+coverage["missing"] != coverage["expected"]:
+        raise ValueError("Inconsistent coverage")
+    cases = {}
+    for name in ("ordinary","delayed","severe"):
+        case = raw["cases"][name]
+        row = {k:count(case[k]) for k in ("full","partial","unchanged","unresolved","unfilled","closes")}
+        net = float(case["net"]) if row["closes"] else None
+        if net is not None and not math.isfinite(net):
+            raise ValueError("Invalid simulated net")
+        cases[name] = dict(row,net=net)
+    return dict(cutoff=cutoff,coverage=coverage,cases=cases)
+
+
+async def read_execution_review():
+    async with ClientSession(timeout=ClientTimeout(total=4)) as client:
+        async with client.get("http://wide-depth-recorder.railway.internal:8794/review",
+                              allow_redirects=False) as response:
+            if response.status != 200 or not 0 < (response.content_length or 0) <= 8192:
+                raise ValueError("Review unavailable")
+            return execution_review(await response.json())
+
+
 def number(value):
     if type(value) not in (int, float) or not math.isfinite(value):
         raise ValueError("Missing paper amount")

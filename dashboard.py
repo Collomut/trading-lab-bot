@@ -631,6 +631,7 @@ class WebDashboard:
         self.app.router.add_get('/api/futures-paper', self.handle_futures_paper_api)
         self.app.router.add_get('/funding-rebound', self.handle_funding_rebound)
         self.app.router.add_get('/api/funding-rebound', self.handle_funding_rebound_api)
+        self.app.router.add_get('/api/experiments/execution', self.handle_execution_review)
         self.app.router.add_get('/terms', self.handle_terms)
         self.app.router.add_get('/assets/{name}', self.handle_asset)
         self.app.router.add_get('/health/liveness', self.handle_liveness)
@@ -682,6 +683,15 @@ class WebDashboard:
 
     async def handle_experiments(self, request):
         return await self.handle_funding_rebound(request)
+
+    async def handle_execution_review(self, request):
+        from futures_paper_view import read_execution_review
+        headers = {"Cache-Control": "no-store"}
+        try:
+            data = await read_execution_review()
+        except (ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError, OverflowError):
+            return web.json_response({"error": "Review unavailable"}, status=503, headers=headers)
+        return web.json_response(data, headers=headers)
 
     async def handle_futures_paper(self, request):
         return await self._serve_page("futures_paper.html", request)
