@@ -14,4 +14,4 @@ The [service definition](railway.ts) describes the Trial dashboard and its stora
 
 Keep credentials in service variables. Review any infrastructure plan against the full Railway project before applying changes, especially changes to volumes or services outside this definition.
 
-The Node dependencies at the repository root support the Railway configuration. The trading application and its tests use Python.
+The Node dependencies in this directory support the Railway configuration. The trading application and its tests use Python.

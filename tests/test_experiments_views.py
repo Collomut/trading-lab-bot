@@ -39,7 +39,8 @@ class Experiments(unittest.TestCase):
             execution_review(sample)
 
     def test_modes_and_sibling_link(self):
-        page=(Path(__file__).parent/"templates"/"funding_rebound.html").read_text(encoding="utf-8")
+        templates = Path(__file__).resolve().parents[1] / "app" / "templates"
+        page = (templates / "funding_rebound.html").read_text(encoding="utf-8")
         for view in ("demo","matched","execution","archive"):
             self.assertIn('data-view="'+view+'"',page)
         self.assertIn("v1-profit-observer-production.up.railway.app/#trend-check",page)

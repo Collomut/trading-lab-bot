@@ -48,3 +48,5 @@ research/results/
 *.sqlite-*
 *.bundle
 .railway/*.json
+!.railway/package.json
+!.railway/package-lock.json

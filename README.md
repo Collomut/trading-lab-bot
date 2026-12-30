@@ -1,41 +1,30 @@
 # Trading Lab
 
-Trading Lab follows a spot trade from the first market signal to the final fee. We use it to test whether a crypto strategy can still earn a profit when orders arrive late, fill only in part or miss altogether.
+Trading Lab tracks crypto spot trades from the first signal to the final fee. It shows which orders filled, why others were skipped and how much each closed trade earned or lost.
 
-The dashboard separates Binance Spot Demo orders from simulated trades. It records why a trade was skipped, what filled, how much was paid in fees and how far the account fell from its peak.
+[Wide Swings](app/wide_swings.py) runs on Binance Spot Demo. The [paper simulator](app/paper_lab.py) compares it with Trial over the same hours. Consistent profitability after fees remains unproven.
 
-**Research status** · Wide Swings is the lead Demo strategy. It has yet to demonstrate consistent profitability after costs. All automated trading is restricted to paper environments. A separate [manual trading desk](live_manual.py) can place real spot orders with live credentials and operator confirmation.
+![Analytics showing fees, closed trades and cumulative profit using sample data](docs/analytics.webp)
 
-## How it works
-
-| Stage | What the system does |
-| --- | --- |
-| [Signal](wide_swings.py) | Checks eight spot markets for the first hourly rebound after unusually negative funding. Funding is a market indicator. Orders are spot purchases. |
-| [Risk](risk_manager.py) | Checks position limits, available funds, drawdown and trading pauses before committing capital. |
-| [Execution](bot_engine.py) | Tracks orders, partial fills, fees and protective exits. Unresolved account differences can pause new entries. |
-| [Experiments](paper_lab.py) | Compares Wide Swings and Trial over matching periods and shows how costs, delays and missed orders affect the result. |
+Both this chart and the [open positions preview](docs/positions.webp) use fictional trades to illustrate the dashboard.
 
 ## Run the tests
 
-Use Python 3.11 in a clean virtual environment. The tests use fixtures and require no exchange credentials.
+Use Python 3.11 in a fresh virtual environment. The tests run without exchange credentials.
 
 ```sh
 python -m pip install -r requirements.txt
-python -m unittest discover
+python tests.py
 ```
 
-## Run the Demo dashboard
+## Open the Demo dashboard
 
-Copy [`.env.example`](.env.example) to `.env`. Supply Binance Demo credentials and a private dashboard token. Leave live credentials blank. The example starts with new entries paused.
+Copy [`.env.example`](.env.example) to `.env`. Set your Demo keys and a private dashboard token. Keep live keys blank and new entries paused. The separate [manual desk](app/live_manual.py) can place real orders with live credentials and confirmation.
 
 ```sh
-python dashboard.py
+python app/dashboard.py
 ```
 
-Open [the local dashboard](http://127.0.0.1:5000). Confirm the environment and account balances before enabling entries. Dashboard startup can contact Binance and reconcile existing positions.
+Startup can contact Binance and reconcile positions. Check balances and open orders in the [local dashboard](http://127.0.0.1:5000) before enabling entries.
 
-## Further reading
-
-- [How to interpret the research](research/README.md)
-- [Account reconciliation and reset recovery](docs/testnet_reset_recovery.md)
-- [Railway service configuration](.railway/README.md)
+[Research](research/README.md) · [Reset recovery](docs/testnet_reset_recovery.md) · [Railway](.railway/README.md)

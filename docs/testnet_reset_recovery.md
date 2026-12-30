@@ -22,4 +22,4 @@ Testnet has no automatic reset-and-resume workflow. The recovery helper preserve
 
 The worker checks balances and orders periodically, so external changes can take a cycle to appear. A healthy web process does not establish that holdings match or that trading can safely resume.
 
-See [order reconciliation](../bot_engine.py) and [local storage](../state_store.py) for the implementation.
+See [order reconciliation](../app/bot_engine.py) and [local storage](../app/state_store.py) for the implementation.

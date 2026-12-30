@@ -14,10 +14,10 @@
 ╚══════════════════════════════════════════════════════════════╝
 
 Usage:
-    python main.py              # Run the bot
-    python main.py --once       # Run a single cycle (test)
-    python main.py --status     # Show current config and exit
-    python main.py --backtest   # Run backtesting simulation
+    python app/main.py              # Run the bot
+    python app/main.py --once       # Run a single cycle (test)
+    python app/main.py --status     # Show current config and exit
+    python app/main.py --backtest   # Run backtesting simulation
 
 """
 
@@ -51,11 +51,11 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python main.py                    Start the bot (paper trading by default)
-  python main.py --once             Run a single analysis cycle
-  python main.py --status           Show configuration and exit
-  python main.py --interval 120     Analyze every 2 minutes
-  python main.py --backtest         Run backtest simulation
+  python app/main.py                    Start the bot (paper trading by default)
+  python app/main.py --once             Run a single analysis cycle
+  python app/main.py --status           Show configuration and exit
+  python app/main.py --interval 120     Analyze every 2 minutes
+  python app/main.py --backtest         Run backtest simulation
         """
     )
     parser.add_argument(
