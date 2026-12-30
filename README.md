@@ -4,9 +4,13 @@ Trading Lab tracks crypto spot trades from the first signal to the final fee. It
 
 [Wide Swings](app/wide_swings.py) runs on Binance Spot Demo. The [paper simulator](app/paper_lab.py) compares it with Trial over the same hours. Consistent profitability after fees remains unproven.
 
-![Analytics showing fees, closed trades and cumulative profit using sample data](docs/analytics.webp)
+## Wide Swings in action
 
-Both this chart and the [open positions preview](docs/positions.webp) use fictional trades to illustrate the dashboard.
+![BTC/USDT hourly chart on the Trading Lab dashboard](docs/market.webp)
+
+On 30 December 2026 at 11:00 Kigali time (09:00 UTC), [Wide Swings checked eight markets](docs/signals.webp). All eight were waiting for the next eligible funding settlement.
+
+These dashboard snapshots use a local run with public Binance prices and funding rates. The chart shows Bitcoin’s price change. Account balances and trading returns are private.
 
 ## Run the tests
 
