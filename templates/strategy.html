@@ -1,0 +1,232 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Strategy · Trading Lab</title><link rel="stylesheet" href="/assets/app.css?v=m12"><script src="/assets/app.js?v=m12" defer></script></head><body><!--PAPER_NAV--><main class="container"><header class="page-head"><div><div class="eyebrow">Configuration</div><h1>Strategy &amp; risk</h1></div><div class="status"><span id="dot" class="dot"></span><span id="state" data-skeleton aria-busy="true">Loading…</span></div></header><div class="grid two"><section class="card"><h2>Signal</h2><div id="strategy" class="metric-label" data-skeleton aria-busy="true">Loading…</div><p class="help">The active strategy defines the entry signal, exit signal, and protective stop. Backtest results do not predict future returns.</p></section><section class="card"><h2>Risk limits</h2><div id="limits"></div></section></div><section class="card section-card"><h2>How a decision becomes an order</h2><p class="help">Each step must pass in order. A market signal by itself does not place an order.</p><div class="decision-overview"><div class="decision-overview-step"><span>01</span><strong>Read market</strong><small>Read completed candles and strategy inputs.</small></div><div class="decision-overview-step"><span>02</span><strong>Select route</strong><small>Select the configured spot setup.</small></div><div class="decision-overview-step"><span>03</span><strong>Check entry</strong><small>Evaluate the exact rules for the active strategy.</small></div><div class="decision-overview-step"><span>04</span><strong>Protect account</strong><small>Account, risk, position, and execution checks run before an order.</small></div></div></section><section class="card section-card"><div class="decision-section-heading"><div><h2>Recent decisions</h2><p class="help">Open a market to see the regime, selected route, rule checks, and final HOLD / BUY / SELL reason.</p></div><a class="text-link" href="/logs">Full decision log →</a></div><div id="regimes" class="decision-market-list"><div class="decision-empty" data-skeleton aria-busy="true">Waiting for completed market data…</div></div></section><div class="notice compact"><strong>Limits are estimates.</strong><span>They do not cap losses during gaps, outages, or poor fills.</span></div><footer>Paper mode is for software practice; these rules have not proven a trading edge. <a href="/terms">Open glossary</a></footer></main><script>
+const pct=v=>v===null||v===undefined||v===''||!Number.isFinite(Number(v))?'—':`${Number(v).toLocaleString()}%`;
+const readable=v=>String(v||'').replaceAll('_',' ').replace(/\b[a-z]/g,c=>c.toUpperCase());
+const readableReason=v=>String(v||'').replace(/needs_(\d+)_closed_hourly_candles_received_(\d+)/gi,(_,need,count)=>`needs ${Number(need).toLocaleString()} completed hourly candles; ${Number(count).toLocaleString()} received`).replaceAll('_',' ');
+const strategyNames={wide_swings:'Wide Swings',dynamic_regime:'Dynamic regime routing',macro_donchian_ema72:'Donchian breakout · EMA 72',macro_trend_pullback:'Trend pullback · EMA 36'};
+function renderMarketChecks(d){
+ const box=document.getElementById('regimes');
+ const activeStrategy=String(d.strategy_name||'').toLowerCase();
+ const activeDynamic=activeStrategy==='dynamic_regime';
+ const activeDonchian=activeStrategy==='macro_donchian_ema72';
+ const signals=d.latest_signals&&typeof d.latest_signals==='object'?d.latest_signals:{};
+ const entries=Object.entries(signals);
+ box.replaceChildren();
+ if(!entries.length){const empty=document.createElement('div');empty.className='limit-row';empty.textContent='No completed market checks received yet. The page will retry automatically.';box.append(empty);return}
+ for(const [symbol,item] of entries){
+  if(activeDynamic){
+   const indicators=item?.indicators&&typeof item.indicators==='object'?item.indicators:{};
+   const router=item?.regime_router&&typeof item.regime_router==='object'?item.regime_router:{};
+   const facts=router.indicators&&typeof router.indicators==='object'?router.indicators:{};
+   const signal=String(item?.signal||'HOLD').toUpperCase();
+   const regime=String(router.regime||indicators.regime||'uncertain').toLowerCase();
+   const raw=Array.isArray(router.raw_regimes)?router.raw_regimes:[];
+   const stable=raw.length===3&&raw.every(value=>value===raw[0]);
+   const routed=router.entry_route_enabled===true;
+   const candidateDisabled=router.route_state==='experimental_testnet_candidate_disabled';
+   const selected=String(router.selected_strategy||(routed?router.candidate_strategy:'')||indicators.strategy||'').toLowerCase();
+   const routeName=candidateDisabled?'No active entry route':selected==='downtrend_rsi_recovery_testnet'?'RSI recovery experiment · enabled':selected==='macro_donchian_ema72'?'EMA72 breakout':routed?readable(selected):'No entry strategy selected';
+   const card=document.createElement('details');card.className='decision-market';
+   const summary=document.createElement('summary');summary.className='decision-market-summary';
+   const main=document.createElement('span');main.className='decision-market-main';
+   const pair=document.createElement('strong');pair.textContent=symbol;
+   const context=document.createElement('span');context.className='decision-market-context';
+   context.textContent=`${readable(regime)} · ${routeName}`;
+   main.append(pair,context);
+   const badge=document.createElement('span');badge.className=`log-badge ${signal==='BUY'?'is-buy':signal==='SELL'?'is-sell':'is-wait'}`;badge.textContent=signal;
+   summary.append(main,badge);card.append(summary);
+   const flow=document.createElement('div');flow.className='decision-flow-grid';
+   const step=(number,title,state,detail,tone='wait')=>{
+    const node=document.createElement('div');node.className=`decision-step is-${tone}`;
+    const marker=document.createElement('span');marker.className='decision-step-number';marker.textContent=String(number).padStart(2,'0');
+    const body=document.createElement('div');body.className='decision-step-body';
+    const heading=document.createElement('strong');heading.textContent=title;
+    const statusLine=document.createElement('span');statusLine.className='decision-step-state';statusLine.textContent=state;
+    const explanation=document.createElement('p');explanation.textContent=detail;
+    body.append(heading,statusLine,explanation);node.append(marker,body);flow.append(node);
+   };
+   const regimeMetrics=[];
+   if(Number.isFinite(Number(facts.adx)))regimeMetrics.push(`ADX ${Number(facts.adx).toFixed(1)}`);
+   if(Number.isFinite(Number(facts.atr_pct)))regimeMetrics.push(`ATR ${Number(facts.atr_pct).toFixed(2)}%`);
+   if(Number.isFinite(Number(facts.close))&&Number.isFinite(Number(facts.ema200)))regimeMetrics.push(`Close ${Number(facts.close).toLocaleString()} · EMA200 ${Number(facts.ema200).toLocaleString()}`);
+   if(Number.isFinite(Number(facts.ema200_24h_slope_pct)))regimeMetrics.push(`EMA200 24h slope ${Number(facts.ema200_24h_slope_pct)>0?'+':''}${Number(facts.ema200_24h_slope_pct).toFixed(2)}%`);
+   const regimeDetail=[raw.length?`Recent closed bars: ${raw.map(readable).join(' → ')}.`:readableReason(router.reason||'Not enough data to confirm a market regime.'),regimeMetrics.join(' · ')].filter(Boolean).join(' · ');
+   step(1,'Market regime',stable?'Confirmed for 3 closed candles':'Not stable yet',regimeDetail,stable?'pass':'wait');
+   const routeDetail=candidateDisabled?'No active strategy is selected for this market. The separate paper-only test candidate is disabled; see Experiments.':readableReason(router.reason||'No entry strategy is enabled for this market condition.');
+   step(2,'Strategy route',routed?routeName:candidateDisabled?'Stand aside · no active route':'Stand aside · no route',routeDetail,routed?'pass':'wait');
+   let entryDetail='The selected strategy entry rule has not fired.';
+   let entryState=indicators.entry_ready===true?'Entry rule passed':'Waiting for entry rule';
+   if(selected==='downtrend_rsi_recovery_testnet'){
+    const level=Number(indicators.rsi_recovery_level);
+    const current=Number(indicators.rsi);
+    const threshold=Number.isFinite(level)?level:25;
+    entryDetail=!routed?'This experimental candidate is disabled, so its RSI entry rule was not evaluated.':Number.isFinite(current)?`RSI ${current.toFixed(1)} · recovery level ${threshold}. Entry requires the prior RSI below ${threshold} and the current RSI at or above it.`:`RSI recovery needs a completed hourly candle crossing up through ${threshold} after an oversold reading.`;
+    if(!routed)entryState='Not evaluated · candidate disabled';
+   }else if(candidateDisabled){
+    entryState='No active entry rule';
+    entryDetail='The experimental downtrend entry rule is isolated on the Experiments page and is disabled.';
+   }else if(selected==='macro_donchian_ema72'){
+    const close=Number(indicators.close),high=Number(indicators.donchian_high168),ema=Number(indicators.ema480),atr=Number(indicators.atr_pct),cap=Number(indicators.max_atr_pct);
+    const values=[close,high,ema].every(value=>Number.isFinite(value)&&value>0);
+    entryDetail=values?`Close ${close.toLocaleString()} · 168-hour high ${high.toLocaleString()} · EMA480 ${ema.toLocaleString()}${Number.isFinite(atr)&&Number.isFinite(cap)?` · ATR ${atr.toFixed(2)}% / ${cap.toFixed(2)}% limit`:''}.`:'Waiting for complete price and volatility data.';
+   }
+   if(signal==='BUY')entryState='BUY signal';
+   else if(signal==='SELL')entryState='SELL signal · exit rule';
+   step(3,'Strategy rule',entryState,entryDetail,signal==='BUY'?'pass':signal==='SELL'?'sell':'wait');
+   const decisionReason=candidateDisabled?'No active route produced a BUY signal; the disabled test candidate is tracked separately.':readableReason(item?.reason||'Reason unavailable');
+   const actionDetail=signal==='BUY'?'A BUY signal still needs account, risk, position-size, and exchange checks before an order is sent.':signal==='SELL'?'Spot SELL signals close a tracked position; they do not open short positions.':candidateDisabled?'This market is standing aside under the active strategy. See Experiments for the separate disabled test candidate.':readableReason(item?.reason||router.reason||'No order signal from this check.');
+   step(4,'Decision',`${signal} · ${decisionReason}`,actionDetail,signal==='BUY'?'pass':signal==='SELL'?'sell':'wait');
+   card.append(flow);
+   const stamp=Date.parse(item?.timestamp||'');
+   if(Number.isFinite(stamp)){const time=document.createElement('p');time.className='decision-market-time';time.textContent=`Checked ${new Date(stamp).toLocaleString()} · ${item?.timeframe||d.timeframe||'1h'} completed candle`;card.append(time)}
+   box.append(card);
+   continue;
+  }
+  const indicators=item?.indicators||{},row=document.createElement('div');row.className='limit-row';
+  const label=document.createElement('span');label.textContent=symbol;
+  const value=document.createElement('strong');
+  if(activeStrategy==='wide_swings'){
+   value.textContent=(item?.signal||'HOLD')+' · '+readableReason(item?.reason)+' · Funding '+pct(indicators.funding_rate*100)+
+    (indicators.wide_market?' · Half size during wide swings':'');
+   row.append(label,value);
+   box.append(row);
+   continue;
+  }
+  const names={trend:'Trend conditions pass',weak_trend:'Weak trend · buys paused',high_volatility:'High volatility · buys paused',unknown:'Unknown · buys paused',filter_off:'Filter off'};
+  const adx=indicators.adx==null?'ADX —':`ADX ${Number(indicators.adx).toFixed(1)}`;
+  const atr=indicators.atr_pct==null?'ATR —':`ATR ${Number(indicators.atr_pct).toFixed(2)}%`;
+  const buyCandidate=indicators.buy_candidate===true;
+  const gates=indicators.entry_gates&&typeof indicators.entry_gates==='object'?Object.entries(indicators.entry_gates):[];
+  const blockers=gates.filter(([,gate])=>gate?.enabled&&gate?.passed===false&&gate?.relevant_to_current_buy===true).map(([name])=>readable(name));
+  // Use the configured strategy as the source of truth. A HOLD/error result can
+  // legitimately have empty indicators, which previously hid the EMA72 view.
+  const isDonchian=activeDonchian||indicators.strategy==='macro_donchian_ema72';
+  const isPullback=activeStrategy==='macro_trend_pullback'||indicators.strategy==='macro_trend_pullback';
+  const gateSummary=isDonchian
+   ? item?.signal==='BUY'?'Breakout entry conditions pass':item?.signal==='SELL'?'EMA72 exit condition passed':'No breakout entry; exits are checked only for open positions'
+   : isPullback
+   ? item?.signal==='BUY'?'Pullback reclaim entry conditions pass':item?.signal==='SELL'?'EMA36 exit condition passed':'Waiting for pullback reclaim; exits are checked only for open positions'
+   : buyCandidate?(blockers.length?`BUY setup blocked by ${blockers.join(', ')}`:'BUY setup passes strategy gates'):'No BUY consensus · gate status is informational';
+  const hasDonchianValues=[indicators.close,indicators.ema480,indicators.ema72,indicators.donchian_high168].every(v=>Number.isFinite(Number(v))&&Number(v)>0);
+  const hasPullbackValues=[indicators.close,indicators.ema200,indicators.ema20,indicators.ema9].every(v=>Number.isFinite(Number(v))&&Number(v)>0);
+  value.textContent=isDonchian
+   ? hasDonchianValues?`${item?.signal||'—'} · Close ${Number(indicators.close).toLocaleString()} · EMA480 ${Number(indicators.ema480).toLocaleString()} · EMA72 ${Number(indicators.ema72).toLocaleString()}`:`${item?.signal||'HOLD'} · ${readableReason(item?.reason||'Waiting for an eligible market regime')}`
+   : isPullback
+   ? hasPullbackValues?`${item?.signal||'—'} · Close ${Number(indicators.close).toLocaleString()} · EMA200 ${Number(indicators.ema200).toLocaleString()} · EMA20 ${Number(indicators.ema20).toLocaleString()} · EMA9 ${Number(indicators.ema9).toLocaleString()}`:`${item?.signal||'HOLD'} · ${readableReason(item?.reason||'Waiting for valid strategy data')}`
+   : `${names[indicators.market_regime]||'Unknown'} · ${adx} · ${atr} · ${item?.signal||'—'}`;
+  row.append(label,value);box.append(row);
+  const gateNote=document.createElement('p');gateNote.className='help';gateNote.textContent=gateSummary;box.append(gateNote);
+  const reason=document.createElement('p');reason.className='help';reason.textContent=readableReason(item?.reason||'Decision reason unavailable');box.append(reason);
+  const votes=indicators.strategy_votes;
+  if(isPullback){
+   const agreement=document.createElement('div');agreement.className='vote-agreement';
+   const valid=hasPullbackValues;
+   const result=document.createElement('strong');result.className=`vote-chip vote-result ${valid?(indicators.entry_ready?'is-buy':'is-wait'):'is-wait'}`;
+   const atrBlocked=valid&&indicators.macro_bullish&&indicators.pulled_back&&indicators.reclaimed&&indicators.entry_ready!==true;
+   result.textContent=valid?`Trend Pullback · ${indicators.entry_ready?'ENTRY READY':atrBlocked?'ENTRY BLOCKED · ATR BAND':'WAITING FOR ENTRY'}`:'Trend Pullback · WARMUP / DATA CHECK';agreement.append(result);
+   const chips=document.createElement('div');chips.className='vote-chips';chips.setAttribute('aria-label','Pullback and EMA strategy rules');
+   if(valid){
+    const closeVsEma200=((indicators.close-indicators.ema200)/indicators.ema200*100).toFixed(1);
+    const closeVsEma20=((indicators.close-indicators.ema20)/indicators.ema20*100).toFixed(1);
+    const rules=[
+     ['Macro trend (EMA200)',Boolean(indicators.macro_bullish),`PASS (${closeVsEma200>=0?'+':''}${closeVsEma200}%)`,`WAIT (${closeVsEma200>=0?'+':''}${closeVsEma200}%)`],
+     ['EMA20 pullback',Boolean(indicators.pulled_back),`PASS (${closeVsEma20>=0?'+':''}${closeVsEma20}%)`,`WAIT (${closeVsEma20>=0?'+':''}${closeVsEma20}%)`],
+     ['EMA9 reclaim',Boolean(indicators.reclaimed),'PASS (Bullish close)','WAIT (Below EMA9)'],
+     ['EMA36 exit',Boolean(indicators.exit_ready),'TRIGGERED','CLEAR'],
+    ];
+    if(Number.isFinite(Number(indicators.atr_pct))&&Number.isFinite(Number(indicators.max_atr_pct))){
+     rules.splice(3,0,['ATR band',Number(indicators.atr_pct)<=Number(indicators.max_atr_pct),`PASS (${Number(indicators.atr_pct).toFixed(2)}%)`,`BLOCK (${Number(indicators.atr_pct).toFixed(2)}%)`]);
+    }
+    for(const [name,passed,yes,no] of rules){const chip=document.createElement('span');chip.className=`vote-chip ${name==='EMA36 exit'&&passed?'is-sell':passed?'is-buy':'is-wait'}`;chip.textContent=`${name} · ${passed?yes:no}`;chips.append(chip)}
+   }else{
+    const chip=document.createElement('span');chip.className='vote-chip is-wait';chip.textContent=readableReason(item?.reason||'Waiting for valid strategy data');chips.append(chip)
+   }
+   agreement.append(chips);box.append(agreement);
+   const note=document.createElement('p');note.className='help';note.textContent='This strategy enters pullbacks to EMA20 with a confirmed EMA9 reclaim during macro uptrends. EMA36 is an exit rule for open positions.';box.append(note);
+   if(valid&&Number.isFinite(Number(indicators.swing_low_5))){
+    const stopDist=((indicators.swing_low_5-indicators.close)/indicators.close*100).toFixed(1);
+    const stopRow=document.createElement('p');stopRow.className='help';
+    const slopeText=Number.isFinite(Number(indicators.ema200_24h_slope_pct))?` · 24h EMA200 slope ${indicators.ema200_24h_slope_pct>0?'+':''}${Number(indicators.ema200_24h_slope_pct).toFixed(2)}%`:'';
+    stopRow.textContent=`Stop reference: ${Number(indicators.swing_low_5).toLocaleString()} (${stopDist}%, prior 5-bar swing low) · Trailing exit: EMA36 at ${Number(indicators.ema36).toLocaleString()}${slopeText}`;
+    box.append(stopRow);
+   }
+  }else if(isDonchian){
+   const agreement=document.createElement('div');agreement.className='vote-agreement';
+   const valid=hasDonchianValues;
+   const result=document.createElement('strong');result.className=`vote-chip vote-result ${valid?(indicators.entry_ready?'is-buy':'is-wait'):'is-wait'}`;
+   const atrBlocked=valid&&indicators.breakout_ready===true&&indicators.entry_ready!==true;
+   result.textContent=valid?`EMA72 strategy · ${indicators.entry_ready?'ENTRY READY':atrBlocked?'ENTRY BLOCKED · ATR BAND':'WAITING FOR ENTRY'}`:'EMA72 strategy · WARMUP / DATA CHECK';agreement.append(result);
+   const chips=document.createElement('div');chips.className='vote-chips';chips.setAttribute('aria-label','Donchian breakout and EMA strategy rules');
+   if(valid){
+    const rules=[
+     ['168-bar breakout',Number(indicators.close)>Number(indicators.donchian_high168),'PASS','WAIT'],
+     ['EMA480 trend',Number(indicators.close)>Number(indicators.ema480),'PASS','BLOCK'],
+     ['EMA72 exit',Boolean(indicators.exit_ready),'TRIGGERED','CLEAR'],
+    ];
+    if(Number.isFinite(Number(indicators.atr_pct))&&Number.isFinite(Number(indicators.max_atr_pct))){
+     rules.splice(2,0,['ATR band',Number(indicators.atr_pct)<=Number(indicators.max_atr_pct),'PASS','BLOCK']);
+    }
+    for(const [name,passed,yes,no] of rules){const chip=document.createElement('span');chip.className=`vote-chip ${name==='EMA72 exit'&&passed?'is-sell':passed?'is-buy':'is-wait'}`;chip.textContent=`${name} · ${passed?yes:no}`;chips.append(chip)}
+   }else{
+    const chip=document.createElement('span');chip.className='vote-chip is-wait';chip.textContent=readableReason(item?.reason||'Waiting for valid strategy data');chips.append(chip)
+   }
+   agreement.append(chips);box.append(agreement);
+   const note=document.createElement('p');note.className='help';note.textContent='This strategy uses breakout and EMA rules, not EMA/RSI/MACD voting. EMA72 is an exit rule for open positions.';box.append(note)
+  }else if(votes&&typeof votes==='object'){
+   const voteEntries=Object.entries(votes);
+   const counts={BUY:0,SELL:0,HOLD:0};
+   for(const [,vote] of voteEntries){const signal=String(vote?.signal||'HOLD').toUpperCase();if(Object.hasOwn(counts,signal))counts[signal]++}
+   const agreement=document.createElement('div');agreement.className='vote-agreement';
+   const buyCount=counts.BUY,sellCount=counts.SELL;
+   const outcome=buyCount>=2?{text:`BUY agreement · ${buyCount}/3`,tone:'is-buy'}:sellCount>=2?{text:`SELL agreement · ${sellCount}/3`,tone:'is-sell'}:{text:'No trade agreement',tone:'is-wait'};
+   const result=document.createElement('strong');result.className=`vote-chip vote-result ${outcome.tone}`;result.textContent=outcome.text;agreement.append(result);
+   const chips=document.createElement('div');chips.className='vote-chips';chips.setAttribute('aria-label','EMA, RSI, and MACD signals');
+   for(const [name,vote] of voteEntries){
+    const signal=String(vote?.signal||'HOLD').toUpperCase();
+    const chip=document.createElement('span');chip.className=`vote-chip ${signal==='BUY'?'is-buy':signal==='SELL'?'is-sell':'is-hold'}`;
+    chip.textContent=`${name.toUpperCase()} · ${signal}`;chips.append(chip)
+   }
+   agreement.append(chips);box.append(agreement);
+   const details=document.createElement('details');details.className='vote-details';
+   const summary=document.createElement('summary');summary.textContent='Why each indicator voted this way';details.append(summary);
+   const list=document.createElement('div');list.className='limit-list';
+   for(const [name,vote] of voteEntries){
+    const voteRow=document.createElement('div');voteRow.className='limit-row';
+    const voteName=document.createElement('span');voteName.textContent=name.toUpperCase();
+    const voteValue=document.createElement('strong');voteValue.textContent=`${String(vote?.signal||'HOLD').toUpperCase()} · ${readableReason(vote?.reason||'No reason supplied')}`;
+    voteRow.append(voteName,voteValue);list.append(voteRow)
+   }
+   details.append(list);box.append(details)
+  }else{
+   const unavailable=document.createElement('div');unavailable.className='vote-agreement';
+   const label=document.createElement('span');label.className='vote-chip is-wait';label.textContent=`${strategyNames[String(d.strategy_name||'').toLowerCase()]||readable(d.strategy_name)||'Strategy'} · indicator details unavailable`;unavailable.append(label);box.append(unavailable)
+  }
+ }
+}
+async function refresh(){
+ try{
+  const r=await fetch('/api/status',{cache:'no-store'});
+  if(!r.ok)throw Error(`Status unavailable (${r.status})`);
+  const d=await r.json();
+  const strategyLabel=strategyNames[String(d.strategy_name||'').toLowerCase()]||readable(d.strategy_name)||'Strategy';
+  document.getElementById('strategy').textContent=`${strategyLabel} · ${d.timeframe} · ${d.exchange} · ${d.paper_trading?`Paper · ${d.paper_environment==='demo'?'Binance Demo':'Spot Testnet'}`:'Live mode reported'}`;
+  const ema72Profile=['MACRO_DONCHIAN_EMA72','DYNAMIC_REGIME'].includes(String(d.strategy_name||'').toUpperCase());
+  const isPullbackProfile=String(d.strategy_name||'').toUpperCase()==='MACRO_TREND_PULLBACK';
+  const entries=[['Risk per trade',pct(d.risk_per_trade_pct)],['Max position',pct(d.position_size_pct)],['Daily stop threshold',pct(d.daily_loss_limit_pct)],['Stop model',ema72Profile||isPullbackProfile?'Prior 5-bar low, capped at 4%':pct(d.stop_loss_pct)],['Target / exit',d.take_profit_managed_by_strategy?d.strategy_exit_description:pct(d.take_profit_pct)],['Entry filter',isPullbackProfile?'Macro trend (EMA200) + EMA20 pullback + EMA9 reclaim':ema72Profile?(String(d.strategy_name).toUpperCase()==='DYNAMIC_REGIME'?'Stable uptrend + 168-bar breakout above EMA480':'168-bar breakout above EMA480'):d.regime_filter_enabled?`ADX ≥ ${d.min_trend_adx} · ATR ≤ ${pct(d.max_atr_pct)}`:'No regime filter'],['Maximum open positions',d.max_positions==null?'—':`${d.max_positions} positions`],['Bot status',d.halted?'Paused':'Running']];
+  if(isPullbackProfile){entries.splice(6,0,['Execution model','Post-only maker attempt; may not fill, fees depend on tier'])}
+  if(d.strategy_name==='WIDE_SWINGS'){
+   entries[1]=['Automatic allocation','Up to 6.67% per order · 20% total'];
+   entries[3]=['Protective stop','2.5 × hourly ATR, capped at 4%'];
+   entries[5]=['Entry filter','First hourly rebound after unusually negative funding'];
+   entries.push(['Smaller entries','Half size during wide swings or for 12 hours after a loss']);
+  }
+  const box=document.getElementById('limits');box.replaceChildren();
+  for(const [k,v] of entries){const row=document.createElement('div');row.className='limit-row';const label=document.createElement('span');label.textContent=k;const value=document.createElement('strong');value.textContent=v;row.append(label,value);box.append(row)}
+  renderMarketChecks(d);
+  document.getElementById('dot').className='dot ok';document.getElementById('state').textContent=`Updated ${new Date().toLocaleTimeString()}`
+ }catch(e){
+  document.getElementById('dot').className='dot bad';document.getElementById('state').textContent=e.message;
+  const box=document.getElementById('regimes');box.replaceChildren();const err=document.createElement('div');err.className='limit-row';err.textContent=`Market checks unavailable: ${e.message}`;box.append(err)
+ }
+}
+refresh();setInterval(refresh,15000);
+</script></body></html>

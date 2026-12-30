@@ -1,0 +1,7 @@
+{
+  "name": "trading-lab-infrastructure",
+  "private": true,
+  "dependencies": {
+    "railway": "^3.17.0"
+  }
+}

@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <title>Trade desk · Trading Lab</title>
+  <link rel="stylesheet" href="/assets/app.css?v=m14">
+  <script src="/assets/app.js?v=m13" defer></script>
+</head>
+<body>
+<!--PAPER_NAV-->
+<main class="container trade-desk">
+  <header class="page-head"><div><div class="eyebrow">Market &amp; orders</div><h1>Trade desk</h1><p class="intro">Watch configured markets and place a guarded manual order on Binance Demo.</p></div><div class="status"><span id="desk-dot" class="dot"></span><span id="desk-updated">Connecting…</span></div></header>
+  <div class="notice compact trade-mode-notice"><strong id="desk-mode">Checking account…</strong><span>Demo orders use practice funds. This page cannot place live orders.</span></div>
+
+  <section class="trade-layout" aria-label="Market chart and order controls">
+    <section class="card trade-chart-card">
+      <div class="trade-chart-head"><div><div class="eyebrow">Market chart <span class="trade-live-indicator"><i></i> Spot market · refreshes every 15 sec</span></div><div class="trade-quote"><strong id="chart-price">—</strong><span id="chart-change" class="tag" title="Change across the candles currently loaded">—</span></div></div><div class="trade-chart-controls"><label class="sr-only" for="desk-symbol">Market</label><select id="desk-symbol" class="button secondary" aria-label="Choose market"></select><label class="sr-only" for="desk-timeframe">Chart interval</label><select id="desk-timeframe" class="button secondary" aria-label="Choose chart interval"><option value="15m">15 minutes</option><option value="1h" selected>1 hour</option><option value="4h">4 hours</option><option value="1d">1 day</option></select></div></div>
+      <div class="trade-chart-wrap"><canvas id="desk-chart" aria-label="Live candlestick chart"></canvas><div id="chart-empty" class="trade-chart-empty" hidden>Market candles are temporarily unavailable.</div></div>
+      <div class="trade-chart-foot"><span><i class="chart-legend-up"></i> Rising</span><span><i class="chart-legend-down"></i> Falling</span><span id="chart-source">Market data source</span><span id="chart-time">Waiting for market data</span></div>
+    </section>
+
+    <aside class="card trade-order-card">
+      <div class="eyebrow">Manual order</div><h2 id="desk-action-title">Buy or close</h2>
+      <p class="help">Demo only. Account, position, and order checks always apply.</p>
+      <div class="trade-facts"><div><span>Available funds</span><strong id="desk-cash">—</strong></div><div><span>Open positions</span><strong id="desk-positions">—</strong></div><div><span>Account check</span><strong id="desk-account-state">Checking…</strong></div></div>
+      <div id="desk-safety" class="notice compact" role="status" aria-live="polite">Checking account safeguards…</div>
+      <a id="desk-review-link" class="button secondary trade-manage" href="/#trading-controls" hidden>Review account status</a>
+      <label class="manual-field-label" for="desk-size-mode">Order size</label>
+      <select id="desk-size-mode" class="button secondary manual-size-mode">
+        <option value="bot">Bot risk-based size</option>
+        <option value="custom">Choose Demo spend (USDT)</option>
+      </select>
+      <div id="desk-custom-size" class="manual-custom-size" hidden>
+        <label class="manual-field-label" for="desk-quote-amount">Spend amount (USDT)</label>
+        <input id="desk-quote-amount" type="number" min="5" step="0.01" inputmode="decimal" autocomplete="off" placeholder="Enter amount">
+        <div class="manual-size-facts"><span>Maximum</span><strong id="desk-max-spend">—</strong></div>
+        <p id="desk-size-estimate" class="help" aria-live="polite">Estimated coin amount appears when price data is available.</p>
+        <p class="help">Custom spend may exceed the bot's per-trade risk budget. It is capped at 10% of available USDT and the configured position limit.</p>
+      </div>
+      <label class="manual-stop-choice"><input id="desk-use-stop" type="checkbox" checked> Use protective stop loss</label>
+      <label class="manual-stop-choice"><input id="desk-use-take-profit" type="checkbox" checked> Use take-profit target (<span id="desk-take-profit-pct">configured %</span>)</label>
+      <p class="help">The Demo app monitors this target; it is not an exchange order.</p>
+      <label class="manual-stop-choice"><input id="desk-require-bot-signal" type="checkbox"> Require a fresh bot BUY signal</label>
+      <div id="desk-bot-signal-status" class="help" role="status" aria-live="polite">Optional check. Your manual buy still uses the account and risk safeguards.</div>
+      <div id="desk-exit-warning" class="notice compact warning" role="note" hidden></div>
+      <button id="desk-buy" class="button trade-buy" type="button" disabled>Buy with bot sizing</button>
+      <button id="desk-close" class="button trade-close" type="button" hidden disabled>Close position</button>
+      <a class="button secondary trade-manage" href="/positions">Manage or close a position</a>
+      <div id="desk-order-status" class="help" role="status" aria-live="polite"></div>
+      <p class="trade-caution">Orders may fill at a different price than shown. Fees, slippage, gaps, and outages can cause losses. A safety pause cannot be bypassed here.</p>
+    </aside>
+  </section>
+
+  <section class="card trade-activity-card"><div class="trade-activity-heading"><div class="eyebrow">Recent activity</div><h2>Order activity</h2><p class="help">See whether an order came from you or the automatic strategy.</p></div><div id="desk-activity" class="trade-activity-list" aria-live="polite">Loading recent orders…</div><a class="button secondary" href="/logs">Open Logs</a></section>
+  <footer>Market candles and prices refresh periodically; updates are not a trading forecast. <a href="/terms">Read the glossary</a></footer>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const canvas = $('desk-chart'), ctx = canvas.getContext('2d');
+  let status = null, candles = [], chartPrice = null, refreshTimer, candleRequestId = 0, displayedChartKey = '';
+  const money = n => n === null || n === undefined || n === '' ? 'Unavailable' : Number.isFinite(Number(n)) ? '$' + Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : 'Unavailable';
+  const number = n => Number.isFinite(Number(n)) ? Number(n).toLocaleString(undefined,{maximumFractionDigits:8}) : '—';
+  function updateCustomSize() {
+    const custom=$('desk-size-mode').value==='custom', group=$('desk-custom-size'), input=$('desk-quote-amount');
+    group.hidden=!custom;
+    const max=Number(status?.manual_max_quote), amount=Number(input.value), valid=Number.isFinite(max)&&max>=5&&Number.isFinite(amount)&&amount>=5&&amount<=max;
+    input.max=Number.isFinite(max)?String(max):'';
+    $('desk-max-spend').textContent=Number.isFinite(max)?money(max):'Unavailable';
+    const price=Number(chartPrice);
+    $('desk-size-estimate').textContent=Number.isFinite(price)&&price>0&&valid
+      ? `About ${number(amount/price)} ${$('desk-symbol').value.split('/')[0]} · before fees`
+      : !Number.isFinite(max)?'Maximum spend unavailable until the account check passes.'
+      : amount>max?`Enter no more than ${money(max)}.`
+      : 'Enter an amount of at least $5; estimate updates with market price.';
+    const pair=$('desk-symbol').value, hasPosition=Boolean((status?.positions||{})[pair]);
+    $('desk-buy').disabled=!status?.manual_demo_available||!pair||hasPosition||(custom&&!valid);
+    $('desk-buy').textContent=custom&&valid?`Buy up to ${money(amount)}`:'Buy with bot sizing';
+  }
+  function draw() {
+    const rect = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+    if (!rect.width || !rect.height) return;
+    canvas.width = Math.round(rect.width * ratio); canvas.height = Math.round(rect.height * ratio);
+    ctx.setTransform(ratio,0,0,ratio,0,0);
+    const w = rect.width, h = rect.height, pad = {l:10,r:66,t:18,b:28};
+    ctx.clearRect(0,0,w,h);
+    if (!candles.length) return;
+    const style = getComputedStyle(document.documentElement);
+    const colorValue = name => style.getPropertyValue(name).trim();
+    const accent = colorValue('--chart-accent');
+    const downColor = colorValue('--red'), surface = colorValue('--paper');
+    const shown = candles.slice(-70), lows = shown.map(c=>c.low), highs = shown.map(c=>c.high);
+    if(Number.isFinite(chartPrice)&&chartPrice>0){lows.push(chartPrice);highs.push(chartPrice);}
+    const lo=Math.min(...lows), hi=Math.max(...highs), span=Math.max(hi-lo,Math.abs(hi)*0.001,1e-8);
+    const y=v=>pad.t+(hi-v)/span*(h-pad.t-pad.b), slot=(w-pad.l-pad.r)/shown.length, body=Math.max(2,slot*.58);
+    ctx.font='11px system-ui, sans-serif'; ctx.textAlign='right'; ctx.textBaseline='middle';
+    for(let i=0;i<5;i++){const val=hi-span*i/4, yy=y(val);ctx.strokeStyle=colorValue('--line');ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.fillStyle=colorValue('--muted');ctx.fillText(number(val),w-6,yy);}
+    shown.forEach((c,i)=>{const x=pad.l+i*slot+slot/2, up=c.close>=c.open, color=up?accent:downColor;ctx.strokeStyle=color;ctx.fillStyle=up?surface:color;ctx.beginPath();ctx.moveTo(x,y(c.high));ctx.lineTo(x,y(c.low));ctx.stroke();const top=y(Math.max(c.open,c.close)), bottom=y(Math.min(c.open,c.close));const height=Math.max(1,bottom-top);ctx.fillRect(x-body/2,top,body,height);if(up)ctx.strokeRect(x-body/2,top,body,height);});
+    const last=shown[shown.length-1], quote=Number.isFinite(chartPrice)&&chartPrice>0?chartPrice:last.close, yy=y(quote);ctx.setLineDash([4,3]);ctx.strokeStyle=accent;ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(w-pad.r,yy);ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle=accent;ctx.fillRect(w-pad.r+3,yy-10,pad.r-5,20);ctx.fillStyle=colorValue('--on-chart-accent');ctx.textAlign='center';ctx.fillText(number(quote),w-pad.r/2,yy);
+  }
+  async function loadCandles() {
+    const symbol=$('desk-symbol').value, timeframe=$('desk-timeframe').value;if(!symbol)return;
+    const requestId=++candleRequestId, key=`${symbol}|${timeframe}`;
+    const isCurrent=()=>requestId===candleRequestId&&symbol===$('desk-symbol').value&&timeframe===$('desk-timeframe').value;
+    if(displayedChartKey!==key){candles=[];chartPrice=null;displayedChartKey='';draw();$('chart-price').textContent='Unavailable';$('chart-change').textContent='—';$('chart-empty').hidden=true;}
+    try{
+      const q=new URLSearchParams({symbol,timeframe}),r=await fetch('/api/candles?'+q,{cache:'no-store'}),d=await r.json();
+      if(!isCurrent())return;
+      if(!r.ok)throw Error(d.error||'Market data unavailable');
+      if(d.symbol!==symbol||d.timeframe!==timeframe||!Array.isArray(d.candles))throw Error('Market data did not match the selected chart.');
+      const next=d.candles.map(c=>({time:Number(c.time),open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close),volume:Number(c.volume)}));
+      if(next.some(c=>![c.time,c.open,c.high,c.low,c.close,c.volume].every(Number.isFinite)||c.time<=0||Math.min(c.open,c.high,c.low,c.close)<=0||c.volume<0||c.high<Math.max(c.open,c.close,c.low)||c.low>Math.min(c.open,c.close)))throw Error('Market candles failed validation.');
+      const intervalMs={'15m':900000,'1h':3600000,'4h':14400000,'1d':86400000}[timeframe], now=Date.now();
+      if(!next.length||next.some((c,i)=>c.time%intervalMs!==0||(i>0&&c.time-next[i-1].time!==intervalMs)))throw Error('Market candles are incomplete or out of order.');
+      const latestCandleTime=next[next.length-1].time;
+      if(latestCandleTime>now+2000||now-latestCandleTime>intervalMs*2)throw Error('Market candles are stale.');
+      candles=next;chartPrice=Number.isFinite(Number(d.price))&&d.price!==null?Number(d.price):null;displayedChartKey=key;$('chart-empty').hidden=!!candles.length;draw();
+      $('chart-price').textContent=money(d.price);$('chart-source').textContent=d.price_source||'Market data source unavailable';
+      if(candles.length>1){const first=candles[0].close,last=candles[candles.length-1].close,change=first?((last-first)/first*100):0;$('chart-change').textContent=`${change>=0?'+':''}${change.toFixed(2)}%`;$('chart-change').className='tag '+(change>=0?'positive':'negative');}
+      $('chart-time').textContent='Updated '+new Date().toLocaleTimeString();
+      updateCustomSize();
+    }
+    catch(error){if(!isCurrent())return;candles=[];chartPrice=null;displayedChartKey='';draw();$('chart-empty').hidden=false;$('chart-empty').textContent=error.message||'Market candle request failed.';$('chart-price').textContent='Unavailable';$('chart-source').textContent='Market data unavailable';$('chart-time').textContent='Chart check failed';updateCustomSize();}
+  }
+  async function refreshStatus() {
+    try{
+      const r=await fetch('/api/status',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error||'Account status unavailable');status=d;
+      const pairs=d.configured_symbols||[], select=$('desk-symbol'), old=select.value;
+      if(pairs.join('|')!==[...select.options].map(o=>o.value).join('|')){select.replaceChildren(...pairs.map(pair=>{const o=document.createElement('option');o.value=pair;o.textContent=pair;return o;}));if(pairs.includes(old))select.value=old;}
+      $('desk-cash').textContent=d.account_available?money(d.cash_balance):'Unavailable';$('desk-positions').textContent=`${d.positions_count||0} / ${d.max_positions||0}`;
+      $('desk-max-spend').textContent=d.manual_max_quote==null?'Unavailable':money(d.manual_max_quote);
+      $('desk-take-profit-pct').textContent=Number.isFinite(Number(d.take_profit_pct))?`${Number(d.take_profit_pct)}%`:'configured';
+      const clean=Boolean(d.account_available&&d.exchange_reconciled&&!d.halted&&(!d.route_halts||Object.keys(d.route_halts).length===0)&&d.entry_mode==='ACTIVE');
+      $('desk-dot').className='dot '+(clean?'ok':'bad');$('desk-mode').textContent=d.paper_trading&&d.paper_environment==='demo'&&!d.fallback_simulated?'Binance Demo · Practice funds':d.fallback_simulated?'Simulated fallback · orders disabled':d.paper_trading?`Practice mode · ${d.paper_environment||'paper'} · manual orders disabled`:'Live mode · manual controls disabled';
+      $('desk-account-state').textContent=d.halted?'Safety pause active':d.account_available&&d.exchange_reconciled?'Checked':'Needs review';
+      $('desk-review-link').hidden=!Boolean(d.manual_resume_available||d.review_required);
+      $('desk-safety').textContent=d.halted?`Safety pause: ${d.halt_reason||'operator review required'}. Run an account check on Overview; resume only after the check passes.`:!d.manual_demo_available?(!d.account_available||!d.exchange_reconciled?'Account check is not ready. No order can be sent.':d.entry_mode!=='ACTIVE'?'Entries are paused. Resume after account and risk checks pass.':'A risk or position limit blocks new entries. Manual orders cannot bypass it.'):'Account and risk checks passed. A confirmed Demo order can be submitted.';
+      const selectedPosition=(d.positions||{})[select.value],atPos=Boolean(selectedPosition);
+      $('desk-action-title').textContent=atPos?'Close '+select.value:'Buy '+select.value;
+      $('desk-buy').hidden=atPos;
+      $('desk-use-stop').disabled=atPos;
+      $('desk-use-stop').parentElement.hidden=atPos;
+      $('desk-use-take-profit').disabled=atPos;
+      $('desk-use-take-profit').parentElement.hidden=atPos;
+      updateExitWarning();
+      const latestSignal=(d.latest_signals||{})[select.value];
+      $('desk-bot-signal-status').textContent=latestSignal?`Active strategy: ${String(latestSignal.signal||'unknown').toUpperCase()} · ${latestSignal.reason||'No reason provided'}`:'No strategy check is available for this market yet.';
+      $('desk-close').hidden=!atPos;
+      $('desk-close').disabled=!d.manual_close_available;
+      $('desk-close').textContent=d.manual_close_available?'Close full position at market':'Close paused · account review needed';
+      $('desk-updated').textContent='Status updated '+new Date().toLocaleTimeString();
+      updateCustomSize();
+    }catch(error){$('desk-dot').className='dot bad';$('desk-updated').textContent='Status check failed';$('desk-buy').disabled=true;$('desk-safety').textContent=`Account status request failed: ${error.message||error.name}. Orders are disabled.`;}
+  }
+  async function refreshActivity() {
+    try {
+      const r=await fetch('/api/logs?limit=60',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error||`Activity request failed (${r.status}).`);
+      const events=(d.events||[]).filter(e=>['order_status','manual_demo_buy_completed'].includes(e.type)).slice(0,4), list=$('desk-activity');list.replaceChildren();
+      if(!events.length){list.textContent='No recent orders recorded.';return;}
+      for(const e of events){const details=e.details||{},row=document.createElement('div');row.className='trade-activity-row';const title=document.createElement('strong');const origin=e.type==='manual_demo_buy_completed'?'Manual':details.source==='manual'?'Manual':details.source==='bot'?'Bot':'Origin not recorded';title.textContent=`${origin} · ${String(details.side||'BUY').toUpperCase()} ${details.symbol||'market'}`;const state=document.createElement('span');state.textContent=e.type==='manual_demo_buy_completed'?'Opened':details.state||'Order update';const time=document.createElement('time');const date=new Date(e.created_at);time.textContent=Number.isNaN(date.getTime())?'':date.toLocaleString();row.append(title,state,time);list.append(row);}
+    } catch (error) {$('desk-activity').textContent=`Order activity request failed: ${error.message||error.name}.`;}
+  }
+  $('desk-symbol').addEventListener('change',()=>{updateCustomSize();loadCandles();refreshStatus();});
+  $('desk-timeframe').addEventListener('change',loadCandles);
+  $('desk-size-mode').addEventListener('change',updateCustomSize);
+  $('desk-quote-amount').addEventListener('input',updateCustomSize);
+  function updateExitWarning(){
+    const stop=$('desk-use-stop').checked,target=$('desk-use-take-profit').checked,warning=$('desk-exit-warning');
+    warning.hidden=stop&&target;
+    warning.textContent=!stop&&!target
+      ? 'Stop and target are off. The position will not auto-close; loss can reach the amount invested.'
+      : !stop
+        ? 'Stop loss is off. A take-profit does not limit losses if price falls.'
+        : 'Take-profit is off. The position stays open until the stop is reached or you close it.';
+  }
+  $('desk-use-stop').addEventListener('change',updateExitWarning);
+  $('desk-use-take-profit').addEventListener('change',updateExitWarning);
+  $('desk-require-bot-signal').addEventListener('change',()=>{
+    $('desk-bot-signal-status').textContent=$('desk-require-bot-signal').checked
+      ? 'Order is blocked unless the active strategy has a fresh BUY signal for this market.'
+      : 'Optional check off. Account, risk, sizing, and position safeguards remain on.';
+  });
+  $('desk-buy').addEventListener('click',async()=>{
+    const symbol=$('desk-symbol').value;if(!status?.manual_demo_available||!symbol)return;
+    const useStopLoss=$('desk-use-stop').checked;
+    const useTakeProfit=$('desk-use-take-profit').checked;
+    const custom=$('desk-size-mode').value==='custom', quoteAmount=custom?Number($('desk-quote-amount').value):null;
+    const maximum=Number(status.manual_max_quote);
+    if(custom&&(!Number.isFinite(quoteAmount)||quoteAmount<5||!Number.isFinite(maximum)||quoteAmount>maximum)){
+      $('desk-order-status').textContent='Amount must be $5 or more and within the displayed maximum.';return;
+    }
+    const requireBotSignal=$('desk-require-bot-signal').checked;
+    const sizeText=custom?`Spend: up to ${money(quoteAmount)} USDT`:'Size: bot risk-based';
+    const stopText=useStopLoss?'Stop loss: on':'Stop loss: off';
+    const targetText=useTakeProfit?`Take-profit: on (+${Number(status?.take_profit_pct||0)}%, app monitored)`:'Take-profit: off';
+    const signalText=requireBotSignal?'Bot BUY check: required':'Bot BUY check: off';
+    const confirmed=confirm(`Buy ${symbol} on Binance Demo?\n${sizeText}\n${stopText}\n${targetText}\n${signalText}\nDemo funds only. Fees and price movement apply.`);
+    if(!confirmed)return;
+    const btn=$('desk-buy'),out=$('desk-order-status');btn.disabled=true;out.textContent=`Checking account and submitting Demo buy for ${symbol}…`;
+    try{
+      const payload={symbol,confirmed:true,use_stop_loss:useStopLoss,use_take_profit:useTakeProfit,require_bot_buy_signal:requireBotSignal,allow_correlated_manual:false,request_id:crypto.randomUUID().replaceAll('-','')};if(custom)payload.custom_quote_amount=quoteAmount;
+      const submit=async()=>{const r=await fetch('/api/manual-demo-buy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});return r.json();};
+      let d=await submit();
+      if(d.requires_correlated_confirmation){
+        const proceed=confirm(`${d.message}\n\nBuy anyway on Binance Demo? These markets may fall together. This accepts correlated exposure for this order only; account, cash, sizing, and position limits still apply.`);
+        if(proceed){payload.allow_correlated_manual=true;out.textContent='Rechecking safeguards and submitting the confirmed Demo buy…';d=await submit();}
+        else{d={...d,success:false,message:'No order was sent. Correlated exposure was not accepted.'};}
+      }
+      out.textContent=d.message||(d.success?'Demo order completed.':'Order request failed.');out.className='help '+(d.success?'positive':'negative');await refreshStatus();await loadCandles();
+    }
+    catch(error){out.textContent=error instanceof TypeError?'Connection lost before the order result arrived. Check Logs and Binance Demo order history before retrying.':`Order response failed (${error.name}). Check Logs and Binance Demo order history before retrying.`;out.className='help negative';}
+    finally{await refreshStatus();}
+  });
+  $('desk-close').addEventListener('click',async()=>{
+    const symbol=$('desk-symbol').value,position=(status?.positions||{})[symbol];
+    if(!symbol||!position||!status?.manual_close_available)return;
+    const reviewPending=position.pnl_review_required===true;
+    const estimateValue=reviewPending?position.indicative_net_pnl:position.estimated_net_pnl;
+    const estimatePercent=reviewPending?position.indicative_net_pnl_pct:position.estimated_net_pnl_pct;
+    const estimated=estimateValue==null?'Unavailable':`${reviewPending?'~':''}${money(estimateValue)}${reviewPending?' · fee review pending':''}`;
+    const estimatePct=estimatePercent==null?'':` (${Number(estimatePercent).toFixed(2)}%)`;
+    if(!confirm(`Close full ${symbol} position at market?\nEstimated net: ${estimated}${estimatePct}\nFinal result may differ. Demo sell will be recorded in Logs.`))return;
+    const btn=$('desk-close'),out=$('desk-order-status');btn.disabled=true;out.textContent=`Checking the account and submitting a market close for ${symbol}…`;
+    try{
+      let r=await fetch('/api/close-position',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,allow_loss_close:false})});let d=await r.json();
+      if(d.requires_confirmation){
+        const protection=position.route==='manual_operator'?'Protective stop stays active.':'Bot stop monitoring stays active.';
+        if(confirm(`${d.message}\nNo sell sent yet. Close anyway?\n${protection}`)){
+          r=await fetch('/api/close-position',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,allow_loss_close:true})});d=await r.json();
+        }else{out.textContent='No sell order was sent. The position remains open.';out.className='help';return;}
+      }
+      out.textContent=d.message||'Close request completed.';out.className='help '+(d.success?'positive':'negative');
+      await refreshStatus();await refreshActivity();
+    }catch(error){out.textContent=error instanceof TypeError?'Connection lost before the sell result arrived. Check Logs and Binance Demo order history before retrying.':`Sell response failed (${error.name}). Check Logs and Binance Demo order history before retrying.`;out.className='help negative';}
+    finally{await refreshStatus();}
+  });
+  new MutationObserver(draw).observe(document.documentElement, {attributes:true,attributeFilter:['data-theme']});
+  new ResizeObserver(draw).observe(canvas);
+  refreshStatus().then(loadCandles);refreshActivity();
+  refreshTimer=setInterval(()=>{refreshStatus();loadCandles();refreshActivity();},15000);
+})();
+</script>
+</body>
+</html>

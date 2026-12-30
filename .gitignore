@@ -1,0 +1,50 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+.eggs/
+venv/
+.venv/
+env/
+
+# Logs & Data
+logs/
+*.log
+data/
+*.jsonl
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node (Railway IaC SDK)
+node_modules/
+
+# Research output and local service state
+research/results/
+*.sqlite3-*
+*.db-*
+*.sqlite-*
+*.bundle
+.railway/*.json

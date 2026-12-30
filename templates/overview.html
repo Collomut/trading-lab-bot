@@ -1,0 +1,1617 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0"><title>Overview · Trading Lab</title><link rel="stylesheet" href="/assets/app.css?v=m11"><script src="/assets/app.js?v=m11" defer></script></head><body>
+<!--PAPER_NAV-->
+<main class="container spot-overview">
+<header class="page-head"><div><div class="eyebrow" id="spot-profile">Paper-trading dashboard</div><h1>Spot overview</h1></div><div class="status"><span id="dot" class="dot"></span><span id="connection" role="status">Connecting…</span></div></header>
+<div id="account-alert" class="notice compact" role="status" hidden style="display:none"><strong>Account check</strong><span id="account-message"></span></div>
+<div class="overview-metrics spot-metrics">
+  <section class="card metric-card spot-value"><div class="metric-label">Tracked account value</div><strong class="metric" id="net-worth">—</strong><div class="metric-label">Available to trade <span id="cash-balance">—</span></div></section>
+  <section class="card metric-card"><div class="metric-label">Account profit after fees · Closed</div><strong class="metric" id="closed-net">—</strong><div class="metric-label" id="closed-count">Verified trades</div><div class="metric-label" id="wide-net" hidden></div></section>
+  <section class="card metric-card"><div class="metric-label">Open positions</div><strong class="metric" id="open-count">—</strong><div class="metric-label">Total estimated P&amp;L <span id="pnl">—</span></div></section>
+</div>
+<div id="spot-protection" class="notice compact" hidden><strong>Manual position</strong><span id="spot-protection-text"></span><a href="/positions">View positions</a></div>
+<div class="overview-jumps" aria-label="Overview sections"><a href="#market-chart">Price chart</a><a href="#market-signals">Market signals</a><a class="controls-jump" href="#trading-controls">Spot controls</a></div>
+<div id="wide-loss-alert" class="notice compact" role="status" hidden style="display:none">
+  <strong>Wide Swings paused</strong><span id="wide-loss-reason"></span>
+  <button id="wide-loss-review" type="button" class="button secondary" disabled>Review loss pause</button>
+</div>
+<section id="trading-controls" class="card trading-controls-card"><div class="trading-controls-header"><h2>Spot controls</h2></div><div class="trading-controls-actions"><button id="entry-control" type="button" class="button">Pause entries</button><button id="emergency-stop" type="button" class="button secondary">Emergency stop</button><a id="review-positions-link" class="button secondary" href="/positions" hidden style="display:none">Review open positions</a><button id="review-demo-reset" type="button" class="button secondary" hidden style="display:none">Review Demo reset</button><button id="review-demo-balance" type="button" class="button secondary" hidden style="display:none">Review balance mismatch</button><button id="reconcile-external-close" type="button" class="button secondary" hidden style="display:none">Verify completed Demo sell</button><button id="review-closed-trade" type="button" class="button secondary" hidden style="display:none">Verify closed trade P&amp;L</button><button id="reconcile-orders" type="button" class="button secondary">Reconcile orders only</button><button id="run-cycle" type="button" class="button secondary">Run check now</button><button id="test-alert" type="button" class="button secondary">Test alerts</button><button id="testnet-smoke" type="button" class="button secondary" hidden style="display:none">One-time Testnet smoke trade · up to $10</button></div><span id="reconcile-demo-sell-help" class="help" hidden style="display:none">Use only after Binance Demo already shows the sell as filled. This verifies and records that sale; it does not place an order.</span><span id="control-status" class="help" aria-live="polite"></span><span id="control-action-status" class="help" role="status" aria-live="polite" hidden></span></section>
+<section class="card chart-card" id="market-chart" aria-labelledby="chart-title">
+  <div class="chart-heading">
+    <div class="chart-brand-row">
+      <h2 id="chart-title">Price chart</h2>
+    </div>
+    <div class="chart-controls">
+      <select id="symbol" aria-label="Trading pair"></select>
+      <select id="timeframe" aria-label="Chart timeframe" class="visually-hidden" tabindex="-1" aria-hidden="true">
+        <option value="15m">15m</option>
+        <option value="1h" selected>1h</option>
+        <option value="4h">4h</option>
+        <option value="1d">1d</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="chart-price-row">
+    <div class="price-main-col">
+      <strong id="chart-price">—</strong>
+      <span id="chart-change" class="tag" title="Change across the loaded candles" aria-label="Price change across the loaded candles">—</span>
+    </div>
+    <div class="chart-24h-strip">
+      <div class="stat-pill"><span class="stat-lbl">Loaded high</span><b id="chart-high">—</b></div>
+      <div class="stat-pill"><span class="stat-lbl">Loaded low</span><b id="chart-low">—</b></div>
+    </div>
+  </div>
+
+  <div class="chart-toolbar">
+    <div class="chart-toolbar-group chart-timeframe-pills">
+      <button type="button" class="chart-pill" data-tf="15m">15m</button>
+      <button type="button" class="chart-pill active" data-tf="1h">1h</button>
+      <button type="button" class="chart-pill" data-tf="4h">4h</button>
+      <button type="button" class="chart-pill" data-tf="1d">1D</button>
+    </div>
+    <div class="chart-toolbar-group">
+      <button type="button" class="chart-pill active" id="btn-mode-candles" title="Candlestick chart">Candles</button>
+      <button type="button" class="chart-pill" id="btn-mode-area" title="Line chart">Line</button>
+    </div>
+    <details class="chart-indicators">
+      <summary>Indicators</summary>
+      <div class="chart-indicator-menu">
+        <button type="button" class="ind-pill ind-ma7" id="btn-ind-ma7" title="7-period Moving Average"><span class="dot-ind gold"></span> MA(7)</button>
+        <button type="button" class="ind-pill ind-ma25" id="btn-ind-ma25" title="25-period Moving Average"><span class="dot-ind cyan"></span> MA(25)</button>
+        <button type="button" class="ind-pill ind-ema99" id="btn-ind-ema99" title="99-period Exponential Moving Average"><span class="dot-ind violet"></span> EMA(99)</button>
+        <button type="button" class="ind-pill active ind-vol" id="btn-ind-vol" title="Volume bars"><span class="dot-ind green"></span> Volume</button>
+      </div>
+    </details>
+  </div>
+
+  <!-- Real-Time HUD strip -->
+  <div class="chart-hud visually-hidden" id="chart-hud" aria-hidden="true">
+    <span class="hud-item"><span class="hud-lbl">Time</span><span class="hud-val" id="hud-time">—</span></span>
+    <span class="hud-item"><span class="hud-lbl">O</span><span class="hud-val" id="hud-o">—</span></span>
+    <span class="hud-item"><span class="hud-lbl">H</span><span class="hud-val" id="hud-h">—</span></span>
+    <span class="hud-item"><span class="hud-lbl">L</span><span class="hud-val" id="hud-l">—</span></span>
+    <span class="hud-item"><span class="hud-lbl">C</span><span class="hud-val" id="hud-c">—</span></span>
+    <span class="hud-item"><span class="hud-lbl">Chg</span><span class="hud-val" id="hud-chg">—</span></span>
+    <span class="hud-item"><span class="hud-lbl">Vol</span><span class="hud-val" id="hud-v">—</span></span>
+    <span class="hud-item hud-ma7-text" id="hud-ma7-box"><span class="hud-lbl">MA(7)</span><span class="hud-val" id="hud-ma7-val">—</span></span>
+    <span class="hud-item hud-ma25-text" id="hud-ma25-box"><span class="hud-lbl">MA(25)</span><span class="hud-val" id="hud-ma25-val">—</span></span>
+    <span class="hud-item hud-ema99-text" id="hud-ema99-box"><span class="hud-lbl">EMA(99)</span><span class="hud-val" id="hud-ema99-val">—</span></span>
+  </div>
+
+  <div class="chart-wrap" id="chart-container">
+    <canvas id="price-chart-canvas" class="chart-canvas" role="img" aria-label="Candlestick market chart with volume"></canvas>
+    <svg id="price-chart" viewBox="0 0 1000 380" role="img" aria-label="Candlestick market chart with volume" style="display:none"></svg>
+    <div id="chart-tooltip" class="chart-tooltip" aria-live="polite"></div>
+    <div id="chart-loading-overlay" class="chart-loading-overlay" hidden><div class="cyber-spinner"></div><span>Loading market data…</span></div>
+  </div>
+
+  <!-- Footer Info & Disclaimers -->
+  <div class="chart-foot">
+    <span id="chart-range">—</span>
+    <span id="chart-meta">Hollow candles rise · solid candles fall · dashed line marks the latest price</span>
+  </div>
+  <div id="chart-error" class="help error-text" aria-live="polite"></div>
+</section>
+<section class="market-pulse card" id="market-signals" aria-labelledby="market-pulse-title">
+  <div class="pulse-heading"><div><h2 id="market-pulse-title">Market signals</h2><p class="help">Latest completed-candle signals, selected strategy, and the rules still waiting. A BUY signal must also pass account, risk, and execution checks.</p></div><div class="pulse-updated"><span class="pulse-live-dot" aria-hidden="true"></span><span id="pulse-updated">Waiting for market data</span></div></div>
+  <div id="pulse-summary" class="pulse-summary" aria-live="polite">Connecting to the latest strategy checks…</div>
+  <div id="market-pulse-grid" class="market-pulse-grid"><div class="pulse-loading"><span class="pulse-loader" aria-hidden="true"></span><span>Loading market checks</span></div></div>
+</section>
+
+<footer><strong>Practice mode</strong> · <span id="mode">Checking account mode…</span>. App-monitored exits can fail during outages.</footer></main>
+
+<script>
+const $ = id => document.getElementById(id);
+const money = v => v == null ? 'Unavailable' : '$' + Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const readableReason = v => String(v || '').replace(/needs_(\d+)_closed_hourly_candles_received_(\d+)/gi, (_, need, count) => `needs ${Number(need).toLocaleString()} completed hourly candles; ${Number(count).toLocaleString()} received`).replaceAll('_', ' ');
+let latestPairs = [];
+
+// ==============================================================================
+// State & Helpers
+// ==============================================================================
+let chartData = null;
+let lastSeenPrice = null;
+
+const chartState = {
+  viewMode: 'candles', // 'candles' | 'area'
+  showMA7: false,
+  showMA25: false,
+  showEMA99: false,
+  showVol: true,
+  visibleCount: 55,
+  panOffset: 0,
+  isHovering: false,
+  mouseX: null,
+  mouseY: null,
+  isDragging: false,
+  dragStartX: 0,
+  dragStartOffset: 0,
+  indicators: null
+};
+
+function formatPrice(v) {
+  const num = Number(v);
+  if (!Number.isFinite(num)) return '—';
+  if (num >= 1000) return num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (num >= 1) return num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+  if (num >= 0.0001) return num.toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 6 });
+  return num.toLocaleString(undefined, { minimumFractionDigits: 6, maximumFractionDigits: 8 });
+}
+
+function formatVol(v) {
+  const num = Number(v);
+  if (!Number.isFinite(num)) return '—';
+  if (num >= 1e6) return (num / 1e6).toFixed(2) + 'M';
+  if (num >= 1e3) return (num / 1e3).toFixed(2) + 'K';
+  return num.toLocaleString(undefined, { maximumFractionDigits: 2 });
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  if (ctx.roundRect) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+  }
+}
+
+function computeIndicators(candles) {
+  const n = candles.length;
+  const ma7 = new Array(n).fill(null);
+  const ma25 = new Array(n).fill(null);
+  const ema99 = new Array(n).fill(null);
+  const volMa = new Array(n).fill(null);
+
+  // MA 7
+  let sum7 = 0;
+  for (let i = 0; i < n; i++) {
+    sum7 += candles[i].close;
+    if (i >= 7) sum7 -= candles[i - 7].close;
+    if (i >= 6) ma7[i] = sum7 / 7;
+  }
+
+  // MA 25
+  let sum25 = 0;
+  for (let i = 0; i < n; i++) {
+    sum25 += candles[i].close;
+    if (i >= 25) sum25 -= candles[i - 25].close;
+    if (i >= 24) ma25[i] = sum25 / 25;
+  }
+
+  // EMA 99
+  const period = 99;
+  const k = 2 / (period + 1);
+  let prevEma = null;
+  for (let i = 0; i < n; i++) {
+    const c = candles[i].close;
+    if (prevEma === null) {
+      prevEma = c;
+    } else {
+      prevEma = c * k + prevEma * (1 - k);
+    }
+    if (i >= Math.min(8, n - 1)) ema99[i] = prevEma;
+  }
+
+  // Vol MA 10
+  let vSum = 0;
+  for (let i = 0; i < n; i++) {
+    vSum += candles[i].volume;
+    if (i >= 10) vSum -= candles[i - 10].volume;
+    if (i >= 9) volMa[i] = vSum / 10;
+  }
+
+  return { ma7, ma25, ema99, volMa };
+}
+
+function computeStats(candles) {
+  if (!candles.length) return null;
+  let high = -Infinity, low = Infinity;
+  for (const c of candles) {
+    if (c.high > high) high = c.high;
+    if (c.low < low) low = c.low;
+  }
+  return { high, low };
+}
+
+function flashPrice(newPrice) {
+  const el = $('chart-price');
+  if (!el || lastSeenPrice === null) {
+    lastSeenPrice = newPrice;
+    return;
+  }
+  if (newPrice > lastSeenPrice) {
+    el.classList.remove('flash-up', 'flash-down');
+    void el.offsetWidth;
+    el.classList.add('flash-up');
+    setTimeout(() => el.classList.remove('flash-up'), 800);
+  } else if (newPrice < lastSeenPrice) {
+    el.classList.remove('flash-up', 'flash-down');
+    void el.offsetWidth;
+    el.classList.add('flash-down');
+    setTimeout(() => el.classList.remove('flash-down'), 800);
+  }
+  lastSeenPrice = newPrice;
+}
+
+// ==============================================================================
+// Canvas chart renderer
+// ==============================================================================
+function render() {
+  if (!chartData || !chartData.candles || chartData.candles.length < 2) return;
+  const canvas = $('price-chart-canvas');
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const targetW = Math.round(rect.width * dpr);
+  const targetH = Math.round(rect.height * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  const W = rect.width, H = rect.height;
+  const style = getComputedStyle(document.documentElement);
+  const color = name => style.getPropertyValue(name).trim();
+  const green = color('--green');
+  const red = color('--red');
+  const accent = color('--chart-accent');
+
+  const L = 12;
+  const R = 76; // Price scale width
+  const T = 14;
+  const B = 24; // Time scale height
+  const plotW = W - L - R;
+  const totalChartH = H - T - B;
+
+  const showVol = chartState.showVol;
+  const priceH = showVol ? totalChartH * 0.77 : totalChartH;
+  const volH = showVol ? totalChartH * 0.19 : 0;
+  const priceBottom = T + priceH;
+  const volTop = showVol ? priceBottom + (totalChartH * 0.04) : priceBottom;
+  const volBottom = H - B;
+
+  const allCandles = chartData.candles;
+  const maxPan = Math.max(0, allCandles.length - 15);
+  chartState.panOffset = Math.max(0, Math.min(chartState.panOffset, maxPan));
+  const visCount = Math.max(15, Math.min(chartState.visibleCount, allCandles.length));
+
+  const endIdx = allCandles.length - chartState.panOffset;
+  const startIdx = Math.max(0, endIdx - visCount);
+  const visCandles = allCandles.slice(startIdx, endIdx);
+  const visLen = visCandles.length;
+  if (visLen < 2) { ctx.restore(); return; }
+
+  let minP = Infinity, maxP = -Infinity, maxV = 0;
+  let highestIdx = 0, lowestIdx = 0;
+  for (let i = 0; i < visLen; i++) {
+    const c = visCandles[i];
+    if (c.high > maxP) { maxP = c.high; highestIdx = i; }
+    if (c.low < minP) { minP = c.low; lowestIdx = i; }
+    if (c.volume > maxV) maxV = c.volume;
+  }
+
+  if (chartState.indicators) {
+    for (let i = 0; i < visLen; i++) {
+      const origI = startIdx + i;
+      if (chartState.showMA7 && chartState.indicators.ma7[origI]) {
+        const v = chartState.indicators.ma7[origI];
+        if (v > maxP) maxP = v;
+        if (v < minP) minP = v;
+      }
+      if (chartState.showMA25 && chartState.indicators.ma25[origI]) {
+        const v = chartState.indicators.ma25[origI];
+        if (v > maxP) maxP = v;
+        if (v < minP) minP = v;
+      }
+      if (chartState.showEMA99 && chartState.indicators.ema99[origI]) {
+        const v = chartState.indicators.ema99[origI];
+        if (v > maxP) maxP = v;
+        if (v < minP) minP = v;
+      }
+    }
+  }
+
+  if (minP === maxP) { minP *= 0.999; maxP *= 1.001; }
+  const pad = (maxP - minP) * 0.07;
+  minP = Math.max(1e-9, minP - pad);
+  maxP += pad;
+
+  const yPrice = p => T + (maxP - p) / (maxP - minP) * (priceBottom - T);
+  const yToPrice = y => maxP - (y - T) / (priceBottom - T) * (maxP - minP);
+  const yVol = v => volBottom - (v / (maxV || 1)) * (volBottom - volTop);
+
+  const slotW = plotW / visLen;
+  const x = i => L + slotW * (i + 0.5);
+  const bodyW = Math.max(2, Math.min(22, slotW * 0.72));
+
+  // 1. Background
+  ctx.fillStyle = color('--paper');
+  ctx.fillRect(0, 0, W, H);
+
+  // 2. Horizontal Price Gridlines & Scale
+  const gridColor = color('--line');
+  const textColor = color('--muted');
+  const priceSteps = 5;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 5]);
+  ctx.strokeStyle = gridColor;
+  ctx.fillStyle = textColor;
+  ctx.font = '10.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  for (let i = 0; i <= priceSteps; i++) {
+    const pVal = minP + (maxP - minP) * (priceSteps - i) / priceSteps;
+    const yy = yPrice(pVal);
+    ctx.beginPath();
+    ctx.moveTo(L, Math.round(yy) + 0.5);
+    ctx.lineTo(W - R, Math.round(yy) + 0.5);
+    ctx.stroke();
+    ctx.fillText(formatPrice(pVal), W - R + 8, yy);
+  }
+
+  // 3. Vertical Time Gridlines & Scale
+  const timeTickCount = Math.max(3, Math.min(6, Math.floor(plotW / 120)));
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+
+  for (let k = 0; k < timeTickCount; k++) {
+    const idx = Math.min(visLen - 1, Math.round(k * (visLen - 1) / (timeTickCount - 1)));
+    const cx = x(idx);
+    const date = new Date(Number(visCandles[idx].time));
+    const timeStr = chartData.timeframe === '1d'
+      ? date.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })
+      : date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+    ctx.beginPath();
+    ctx.moveTo(Math.round(cx) + 0.5, T);
+    ctx.lineTo(Math.round(cx) + 0.5, volBottom);
+    ctx.stroke();
+
+    ctx.fillText(timeStr, cx, H - B + 6);
+  }
+  ctx.setLineDash([]);
+
+  // 4. Volume Sub-panel
+  if (showVol) {
+    ctx.strokeStyle = gridColor;
+    ctx.beginPath();
+    ctx.moveTo(L, Math.round(volTop - 4) + 0.5);
+    ctx.lineTo(W - R, Math.round(volTop - 4) + 0.5);
+    ctx.stroke();
+
+    ctx.fillStyle = textColor;
+    ctx.font = '9.5px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('VOL', L + 4, volTop + 2);
+
+    for (let i = 0; i < visLen; i++) {
+      const c = visCandles[i];
+      const isUp = c.close >= c.open;
+      const vy = yVol(c.volume);
+      const vh = Math.max(1, volBottom - vy);
+      const cx = x(i);
+      ctx.fillStyle = (isUp ? green : red) + '80';
+      ctx.fillRect(Math.round(cx - bodyW / 2), Math.round(vy), Math.round(bodyW), Math.round(vh));
+    }
+
+    if (chartState.indicators && chartState.indicators.volMa) {
+      ctx.strokeStyle = textColor;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      let hasStarted = false;
+      for (let i = 0; i < visLen; i++) {
+        const origI = startIdx + i;
+        const vma = chartState.indicators.volMa[origI];
+        if (vma != null) {
+          const vx = x(i);
+          const vy = yVol(vma);
+          if (!hasStarted) { ctx.moveTo(vx, vy); hasStarted = true; }
+          else ctx.lineTo(vx, vy);
+        }
+      }
+      ctx.stroke();
+    }
+  }
+
+  // 5. Candlesticks or Area Mode
+
+  if (chartState.viewMode === 'area') {
+    const grad = ctx.createLinearGradient(0, T, 0, priceBottom);
+    grad.addColorStop(0, accent + '40');
+    grad.addColorStop(1, accent + '00');
+
+    ctx.beginPath();
+    ctx.moveTo(x(0), yPrice(visCandles[0].close));
+    for (let i = 1; i < visLen; i++) {
+      ctx.lineTo(x(i), yPrice(visCandles[i].close));
+    }
+    ctx.lineTo(x(visLen - 1), priceBottom);
+    ctx.lineTo(x(0), priceBottom);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x(0), yPrice(visCandles[0].close));
+    for (let i = 1; i < visLen; i++) {
+      ctx.lineTo(x(i), yPrice(visCandles[i].close));
+    }
+    ctx.stroke();
+  } else {
+    for (let i = 0; i < visLen; i++) {
+      const c = visCandles[i];
+      const isUp = c.close >= c.open;
+      const candleColor = isUp ? accent : red;
+      const cx = x(i);
+      const topY = yPrice(Math.max(c.open, c.close));
+      const botY = yPrice(Math.min(c.open, c.close));
+      const bodyH = Math.max(1.2, botY - topY);
+
+      // Center wick
+      ctx.strokeStyle = candleColor;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(cx) + 0.5, Math.round(yPrice(c.high)));
+      ctx.lineTo(Math.round(cx) + 0.5, Math.round(yPrice(c.low)));
+      ctx.stroke();
+
+      // Body
+      const left = Math.round(cx - bodyW / 2);
+      const top = Math.round(topY);
+      const width = Math.round(bodyW);
+      const height = Math.round(bodyH);
+      ctx.fillStyle = isUp ? color('--paper') : candleColor;
+      ctx.fillRect(left, top, width, height);
+      if (isUp) ctx.strokeRect(left, top, width, height);
+    }
+  }
+
+  // 6. Moving Averages
+  function drawLine(arr, color, lw = 1.4) {
+    if (!arr) return;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < visLen; i++) {
+      const origI = startIdx + i;
+      const val = arr[origI];
+      if (val != null) {
+        const xx = x(i);
+        const yy = yPrice(val);
+        if (!started) { ctx.moveTo(xx, yy); started = true; }
+        else ctx.lineTo(xx, yy);
+      }
+    }
+    ctx.stroke();
+  }
+
+  if (chartState.indicators) {
+    if (chartState.showMA7) drawLine(chartState.indicators.ma7, accent, 1.4);
+    if (chartState.showMA25) drawLine(chartState.indicators.ma25, color('--series-secondary'), 1.4);
+    if (chartState.showEMA99) drawLine(chartState.indicators.ema99, color('--series-tertiary'), 1.4);
+  }
+
+  // 7. Highest & Lowest Markers
+  ctx.font = '10px system-ui, -apple-system, "Segoe UI", sans-serif';
+  ctx.fillStyle = textColor;
+  ctx.textAlign = 'left';
+  const highX = x(highestIdx);
+  const highY = yPrice(visCandles[highestIdx].high);
+  const highText = '── ' + formatPrice(visCandles[highestIdx].high);
+  if (highX < W - R - 85) {
+    ctx.fillText(highText, highX + 4, highY - 4);
+  } else {
+    ctx.textAlign = 'right';
+    ctx.fillText(formatPrice(visCandles[highestIdx].high) + ' ──', highX - 4, highY - 4);
+    ctx.textAlign = 'left';
+  }
+
+  const lowX = x(lowestIdx);
+  const lowY = yPrice(visCandles[lowestIdx].low);
+  const lowText = '── ' + formatPrice(visCandles[lowestIdx].low);
+  if (lowX < W - R - 85) {
+    ctx.fillText(lowText, lowX + 4, lowY + 11);
+  } else {
+    ctx.textAlign = 'right';
+    ctx.fillText(formatPrice(visCandles[lowestIdx].low) + ' ──', lowX - 4, lowY + 11);
+    ctx.textAlign = 'left';
+  }
+
+  // 8. Latest price guide and label
+  const lastCandle = visCandles[visLen - 1];
+  const lastClose = lastCandle.close;
+  const lastY = yPrice(lastClose);
+
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x(visLen - 1), Math.round(lastY) + 0.5);
+  ctx.lineTo(W - R, Math.round(lastY) + 0.5);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const badgeH = 18;
+  const badgeW = R - 6;
+  const badgeX = W - R + 2;
+  const badgeY = lastY - badgeH / 2;
+  ctx.fillStyle = accent;
+  roundRect(ctx, badgeX, badgeY, badgeW, badgeH, 3);
+  ctx.fill();
+
+  ctx.fillStyle = color('--on-chart-accent');
+  ctx.font = '600 10px system-ui, -apple-system, "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(formatPrice(lastClose), badgeX + badgeW / 2, lastY);
+
+  // Radar ping dot on latest candle
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(x(visLen - 1), lastY, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 9. Interactive Crosshair & Cursor Inspection
+  if (chartState.isHovering && chartState.mouseX != null && chartState.mouseY != null) {
+    const mx = chartState.mouseX;
+    const my = chartState.mouseY;
+
+    if (mx >= L && mx <= W - R && my >= T && my <= volBottom) {
+      const hoverI = Math.max(0, Math.min(visLen - 1, Math.floor((mx - L) / slotW)));
+      const hc = visCandles[hoverI];
+      const hx = x(hoverI);
+
+      // Vertical dashed line
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = textColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(hx) + 0.5, T);
+      ctx.lineTo(Math.round(hx) + 0.5, volBottom);
+      ctx.stroke();
+
+      // Horizontal dashed line
+      ctx.beginPath();
+      ctx.moveTo(L, Math.round(my) + 0.5);
+      ctx.lineTo(W - R, Math.round(my) + 0.5);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Price badge on right axis at my
+      const hoverPrice = yToPrice(my);
+      ctx.fillStyle = color('--ink');
+      roundRect(ctx, badgeX, my - 9, badgeW, 18, 3);
+      ctx.fill();
+      ctx.strokeStyle = gridColor;
+      ctx.stroke();
+
+      ctx.fillStyle = color('--paper');
+      ctx.font = '600 10px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(formatPrice(hoverPrice), badgeX + badgeW / 2, my);
+
+      // Time badge on bottom axis at hx
+      const d = new Date(Number(hc.time));
+      const timeStr = chartData.timeframe === '1d'
+        ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+        : d.toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      ctx.font = '10px system-ui, -apple-system, "Segoe UI", sans-serif';
+      const textW = ctx.measureText(timeStr).width + 12;
+      const timeX = Math.max(L, Math.min(W - R - textW, hx - textW / 2));
+      ctx.fillStyle = color('--ink');
+      roundRect(ctx, timeX, H - B + 2, textW, 18, 3);
+      ctx.fill();
+      ctx.strokeStyle = gridColor;
+      ctx.stroke();
+
+      ctx.fillStyle = color('--paper');
+      ctx.textAlign = 'center';
+      ctx.fillText(timeStr, timeX + textW / 2, H - B + 11);
+
+      updateHUD(hc, startIdx + hoverI);
+      updateTooltip(hc, startIdx + hoverI, hx, my, W, H);
+    }
+  } else {
+    updateHUD(lastCandle, allCandles.length - 1);
+    hideTooltip();
+  }
+
+  ctx.restore();
+}
+
+// ==============================================================================
+// HUD and Tooltip Updaters
+// ==============================================================================
+function updateHUD(candle, origIdx) {
+  if (!candle) return;
+  const isUp = candle.close >= candle.open;
+  const chgAmt = candle.close - candle.open;
+  const chgPct = candle.open > 0 ? (chgAmt / candle.open) * 100 : 0;
+  const sign = chgAmt >= 0 ? '+' : '';
+
+  const d = new Date(Number(candle.time));
+  $('hud-time').textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  $('hud-o').textContent = formatPrice(candle.open);
+  $('hud-h').textContent = formatPrice(candle.high);
+  $('hud-l').textContent = formatPrice(candle.low);
+  $('hud-c').textContent = formatPrice(candle.close);
+  $('hud-c').className = 'hud-val ' + (isUp ? 'pos' : 'neg');
+
+  const chgEl = $('hud-chg');
+  chgEl.textContent = `${sign}${formatPrice(chgAmt)} (${sign}${chgPct.toFixed(2)}%)`;
+  chgEl.className = 'hud-val ' + (isUp ? 'pos' : 'neg');
+
+  $('hud-v').textContent = formatVol(candle.volume);
+
+  if (chartState.indicators && origIdx != null) {
+    const ma7 = chartState.indicators.ma7[origIdx];
+    const ma25 = chartState.indicators.ma25[origIdx];
+    const ema99 = chartState.indicators.ema99[origIdx];
+
+    $('hud-ma7-val').textContent = ma7 != null ? formatPrice(ma7) : '—';
+    $('hud-ma25-val').textContent = ma25 != null ? formatPrice(ma25) : '—';
+    $('hud-ema99-val').textContent = ema99 != null ? formatPrice(ema99) : '—';
+  }
+
+}
+
+function updateTooltip(candle, origIdx, hx, my, W, H) {
+  const tooltip = $('chart-tooltip');
+  if (!tooltip) return;
+
+  const isUp = candle.close >= candle.open;
+  const chgAmt = candle.close - candle.open;
+  const chgPct = candle.open > 0 ? (chgAmt / candle.open) * 100 : 0;
+  const sign = chgAmt >= 0 ? '+' : '';
+  const amp = candle.low > 0 ? ((candle.high - candle.low) / candle.low) * 100 : 0;
+  const d = new Date(Number(candle.time));
+
+  tooltip.innerHTML = `
+    <div class="tooltip-head">
+      <span>${chartData.symbol} · ${chartData.timeframe}</span>
+      <span>${d.toLocaleDateString([], {month:'short', day:'numeric'})} ${d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</span>
+    </div>
+    <div class="tooltip-row"><span class="lbl">Open:</span><span class="val">${formatPrice(candle.open)}</span></div>
+    <div class="tooltip-row"><span class="lbl">High:</span><span class="val">${formatPrice(candle.high)}</span></div>
+    <div class="tooltip-row"><span class="lbl">Low:</span><span class="val">${formatPrice(candle.low)}</span></div>
+    <div class="tooltip-row"><span class="lbl">Close:</span><span class="val" style="color:${isUp?'var(--green)':'var(--red)'}">${formatPrice(candle.close)}</span></div>
+    <div class="tooltip-row"><span class="lbl">Change:</span><span class="val" style="color:${isUp?'var(--green)':'var(--red)'}">${sign}${chgPct.toFixed(2)}% (${sign}${formatPrice(chgAmt)})</span></div>
+    <div class="tooltip-row"><span class="lbl">Amplitude:</span><span class="val">${amp.toFixed(2)}%</span></div>
+    <div class="tooltip-row"><span class="lbl">Volume:</span><span class="val">${Number(candle.volume).toLocaleString(undefined, {maximumFractionDigits:2})}</span></div>
+  `;
+
+  tooltip.classList.add('visible');
+
+  const tipW = 210;
+  let left = hx + 16;
+  if (left + tipW > W - 10) left = hx - tipW - 16;
+  let top = Math.max(10, Math.min(H - 180, my - 40));
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${top}px`;
+  tooltip.style.right = 'auto';
+}
+
+function hideTooltip() {
+  const tooltip = $('chart-tooltip');
+  if (tooltip) tooltip.classList.remove('visible');
+}
+
+// ==============================================================================
+// drawChart Entry Point
+// ==============================================================================
+function drawChart(data) {
+  const candles = (data.candles || []).filter(c =>
+    [c.time, c.open, c.high, c.low, c.close, c.volume].every(v => Number.isFinite(Number(v))) &&
+    Number(c.open) > 0 && Number(c.high) > 0 && Number(c.low) > 0 && Number(c.close) > 0 && Number(c.volume) >= 0
+  );
+
+  if (candles.length < 2) throw Error('Not enough market candles to draw the chart.');
+
+  chartData = {
+    symbol: data.symbol,
+    timeframe: data.timeframe,
+    candles: candles.map(c => ({
+      time: Number(c.time),
+      open: Number(c.open),
+      high: Number(c.high),
+      low: Number(c.low),
+      close: Number(c.close),
+      volume: Number(c.volume)
+    }))
+  };
+
+  chartState.indicators = computeIndicators(chartData.candles);
+
+  const stats = computeStats(chartData.candles);
+  if (stats) {
+    $('chart-high').textContent = formatPrice(stats.high);
+    $('chart-low').textContent = formatPrice(stats.low);
+  }
+
+  const last = chartData.candles[chartData.candles.length - 1];
+  const first = chartData.candles[0];
+  const latest = last.close;
+  const pct = ((latest - first.open) / first.open) * 100;
+  const badge = $('chart-change');
+  const up = latest >= first.open;
+
+  $('chart-price').textContent = money(latest);
+  flashPrice(latest);
+
+  badge.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
+  badge.className = `tag ${up ? 'positive' : 'negative'}`;
+
+  $('chart-title').textContent = 'Price chart';
+  $('chart-range').textContent = `${new Date(Number(first.time)).toLocaleString()} — ${new Date(Number(last.time)).toLocaleString()}`;
+  $('chart-error').textContent = '';
+
+  // Sync timeframe button active states
+  document.querySelectorAll('.chart-timeframe-pills .chart-pill').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.tf === data.timeframe);
+  });
+
+  render();
+}
+
+async function loadChart() {
+  const pair = $('symbol').value;
+  if (!pair) return;
+  const overlay = $('chart-loading-overlay');
+  if (overlay && (!chartData || !chartData.candles.length)) overlay.hidden = false;
+
+  const query = new URLSearchParams({ symbol: pair, timeframe: $('timeframe').value });
+  $('chart-error').textContent = '';
+
+  try {
+    const r = await fetch('/api/candles?' + query, { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok) throw Error(d.error || `Chart unavailable (${r.status})`);
+    drawChart(d);
+    refreshCountdown = 30;
+  } catch (e) {
+    $('chart-error').textContent = e.message;
+  } finally {
+    if (overlay) overlay.hidden = true;
+  }
+}
+
+// ==============================================================================
+// Event Listeners & Controls Setup
+// ==============================================================================
+function initChartInteractivity() {
+  const canvas = $('price-chart-canvas');
+  if (!canvas) return;
+
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    if (!chartData || !chartData.candles) return;
+    const zoomIn = e.deltaY < 0;
+    const factor = zoomIn ? -4 : 4;
+    chartState.visibleCount = Math.max(15, Math.min(chartData.candles.length, chartState.visibleCount + factor));
+    render();
+  }, { passive: false });
+
+  canvas.addEventListener('pointerdown', e => {
+    chartState.isDragging = true;
+    chartState.dragStartX = e.clientX;
+    chartState.dragStartOffset = chartState.panOffset;
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+
+  canvas.addEventListener('pointermove', e => {
+    const rect = canvas.getBoundingClientRect();
+    chartState.mouseX = e.clientX - rect.left;
+    chartState.mouseY = e.clientY - rect.top;
+    chartState.isHovering = true;
+
+    if (chartState.isDragging && chartData && chartData.candles) {
+      const dx = e.clientX - chartState.dragStartX;
+      const slotW = (rect.width - 88) / chartState.visibleCount;
+      const candlesMoved = Math.round(dx / slotW);
+      chartState.panOffset = Math.max(0, Math.min(chartData.candles.length - 15, chartState.dragStartOffset + candlesMoved));
+    }
+    render();
+  });
+
+  canvas.addEventListener('pointerup', e => {
+    chartState.isDragging = false;
+    try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  });
+
+  canvas.addEventListener('pointerleave', () => {
+    chartState.isHovering = false;
+    chartState.isDragging = false;
+    render();
+  });
+
+  canvas.addEventListener('dblclick', () => {
+    if (!chartData || !chartData.candles) return;
+    chartState.visibleCount = Math.min(55, chartData.candles.length);
+    chartState.panOffset = 0;
+    render();
+  });
+
+  // Timeframe pills
+  document.querySelectorAll('.chart-timeframe-pills .chart-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tf = btn.dataset.tf;
+      if (!tf || $('timeframe').value === tf) return;
+      $('timeframe').value = tf;
+      document.querySelectorAll('.chart-timeframe-pills .chart-pill').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      loadChart();
+    });
+  });
+
+  // Mode buttons
+  const btnCandles = $('btn-mode-candles');
+  const btnArea = $('btn-mode-area');
+  if (btnCandles && btnArea) {
+    btnCandles.addEventListener('click', () => {
+      chartState.viewMode = 'candles';
+      btnCandles.classList.add('active');
+      btnArea.classList.remove('active');
+      render();
+    });
+    btnArea.addEventListener('click', () => {
+      chartState.viewMode = 'area';
+      btnArea.classList.add('active');
+      btnCandles.classList.remove('active');
+      render();
+    });
+  }
+
+  // Indicator toggles
+  const bindIndToggle = (id, prop, elId) => {
+    const btn = $(id);
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      chartState[prop] = !chartState[prop];
+      btn.classList.toggle('active', chartState[prop]);
+      const hudEl = $(elId);
+      if (hudEl) hudEl.style.display = chartState[prop] ? 'inline-flex' : 'none';
+      render();
+    });
+  };
+  bindIndToggle('btn-ind-ma7', 'showMA7', 'hud-ma7-box');
+  bindIndToggle('btn-ind-ma25', 'showMA25', 'hud-ma25-box');
+  bindIndToggle('btn-ind-ema99', 'showEMA99', 'hud-ema99-box');
+  bindIndToggle('btn-ind-vol', 'showVol', null);
+
+  // Window resize observer
+  window.addEventListener('resize', () => render());
+
+  // Theme observer
+  const themeObserver = new MutationObserver(() => render());
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+}
+
+// ==============================================================================
+// Status & Trading Controls
+// ==============================================================================
+function renderMarketPulse(d) {
+  const grid = $('market-pulse-grid');
+  const summary = $('pulse-summary');
+  const updated = $('pulse-updated');
+  const signals = d.latest_signals && typeof d.latest_signals === 'object' ? d.latest_signals : {};
+  const entries = Object.entries(signals);
+  const isDonchian = String(d.strategy_name || '').toLowerCase() === 'macro_donchian_ema72';
+  const isPullback = String(d.strategy_name || '').toLowerCase() === 'macro_trend_pullback';
+  const isDynamic = String(d.strategy_name || '').toLowerCase() === 'dynamic_regime';
+  grid.replaceChildren();
+
+  if (!entries.length) {
+    summary.textContent = 'No completed strategy checks yet. The dashboard will update when market data arrives.';
+    const empty = document.createElement('div');
+    empty.className = 'pulse-empty';
+    empty.textContent = 'Market checks are not available';
+    grid.append(empty);
+    updated.textContent = 'Waiting for market data';
+    return;
+  }
+
+  let readyCount = 0;
+  let newest = 0;
+  for (const [symbol, item] of entries) {
+    const indicators = item?.indicators && typeof item.indicators === 'object' ? item.indicators : {};
+    const router = item?.regime_router && typeof item.regime_router === 'object' ? item.regime_router : {};
+    const signal = String(item?.signal || 'HOLD').toUpperCase();
+    const close = Number(indicators.close);
+    const ema = Number(indicators.ema480);
+    const breakout = Number(indicators.donchian_high168);
+    const ema200 = Number(indicators.ema200);
+    const ema20 = Number(indicators.ema20);
+    const ema9 = Number(indicators.ema9);
+    const validDonchian = [close, ema, breakout].every(value => Number.isFinite(value) && value > 0);
+    const validPullback = [close, ema200, ema20, ema9].every(value => Number.isFinite(value) && value > 0);
+    const valid = isPullback ? validPullback : validDonchian;
+    const entryReady = isDonchian
+      ? (validDonchian && signal === 'BUY' && close > ema && close > breakout && indicators.entry_ready === true)
+      : isPullback
+      ? (validPullback && signal === 'BUY' && indicators.entry_ready === true)
+      : (signal === 'BUY');
+    if (entryReady || (!isDonchian && !isPullback && signal === 'BUY')) readyCount++;
+    const stamp = Date.parse(item?.timestamp || '');
+    if (Number.isFinite(stamp)) newest = Math.max(newest, stamp);
+
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `pulse-card ${signal === 'BUY' ? 'pulse-buy' : signal === 'SELL' ? 'pulse-sell' : 'pulse-hold'}`;
+    card.setAttribute('aria-label', `${symbol} market check: ${signal}. Select to view its chart.`);
+    card.dataset.symbol = symbol;
+
+    const top = document.createElement('div');
+    top.className = 'pulse-card-top';
+    const pair = document.createElement('strong');
+    pair.textContent = symbol;
+    const badge = document.createElement('span');
+    badge.className = `pulse-signal pulse-${signal.toLowerCase()}`;
+    badge.textContent = signal;
+    top.append(pair, badge);
+    card.append(top);
+
+    const price = document.createElement('div');
+    price.className = 'pulse-price';
+    price.textContent = valid ? formatPrice(close) : d.prices?.[symbol] != null ? formatPrice(d.prices[symbol]) : 'Price unavailable';
+    card.append(price);
+
+    if (isDynamic) {
+      const regime = String(router.regime || indicators.regime || 'uncertain').toLowerCase();
+      const routeStrategy = String(router.selected_strategy || indicators.strategy || '').toLowerCase();
+      const routeEnabled = router.entry_route_enabled === true;
+      const rawRegimes = Array.isArray(router.raw_regimes) ? router.raw_regimes : [];
+      const regimeConfirmed = routeEnabled || (rawRegimes.length === 3 && rawRegimes.every(value => value === rawRegimes[0]));
+      const marketFacts = router.indicators && typeof router.indicators === 'object' ? router.indicators : {};
+      const regimeText = regime === 'downtrend' ? 'Downtrend confirmed'
+        : regime === 'uptrend' ? 'Uptrend confirmed'
+        : regime === 'range' ? 'Range confirmed'
+        : regime === 'high_volatility' ? 'Volatility elevated' : 'Transition · waiting';
+      const strategyText = routeStrategy === 'downtrend_rsi_recovery_testnet' ? 'RSI recovery · Demo experiment'
+        : routeStrategy === 'macro_donchian_ema72' ? 'EMA72 / breakout'
+        : routeEnabled ? routeStrategy.replaceAll('_', ' ') : 'No entry strategy selected';
+
+      const context = document.createElement('div');
+      context.className = 'pulse-context';
+      const regimeTag = document.createElement('span');
+      regimeTag.className = `pulse-context-tag ${regimeConfirmed ? 'tag-pass' : 'tag-wait'}`;
+      regimeTag.textContent = regimeText;
+      const strategyTag = document.createElement('span');
+      strategyTag.className = 'pulse-context-tag';
+      strategyTag.textContent = strategyText;
+      context.append(regimeTag, strategyTag);
+      card.append(context);
+
+      const exitCheck = signal === 'SELL' || /position open/i.test(String(item?.reason || ''));
+      const ruleChecks = [
+        { label: 'Regime confirmed', passed: regimeConfirmed },
+        { label: 'Strategy route enabled', passed: routeEnabled },
+        { label: 'Entry trigger met', passed: signal === 'BUY' && indicators.entry_ready === true },
+      ];
+      const passedRules = ruleChecks.filter(check => check.passed).length;
+      if (!exitCheck) {
+        const progress = document.createElement('div');
+        progress.className = 'pulse-progress';
+        const progressHead = document.createElement('div');
+        progressHead.className = 'pulse-progress-head';
+        const progressLabel = document.createElement('span');
+        progressLabel.textContent = 'Entry rule progress';
+        const progressValue = document.createElement('strong');
+        progressValue.textContent = `${passedRules}/${ruleChecks.length} · ${Math.round(passedRules / ruleChecks.length * 100)}%`;
+        progressHead.append(progressLabel, progressValue);
+        const track = document.createElement('div');
+        track.className = 'pulse-progress-track';
+        track.setAttribute('role', 'progressbar');
+        track.setAttribute('aria-label', 'Strategy rule groups currently passing, not a win probability');
+        track.setAttribute('aria-valuemin', '0');
+        track.setAttribute('aria-valuemax', String(ruleChecks.length));
+        track.setAttribute('aria-valuenow', String(passedRules));
+        const fill = document.createElement('span');
+        fill.className = passedRules === ruleChecks.length ? 'pulse-progress-fill is-ready' : 'pulse-progress-fill';
+        fill.style.width = `${passedRules / ruleChecks.length * 100}%`;
+        track.append(fill);
+        const progressNote = document.createElement('span');
+        progressNote.className = 'pulse-progress-note';
+        progressNote.textContent = 'Share of displayed rule groups passing · not a probability of profit.';
+        progress.append(progressHead, track, progressNote);
+        card.append(progress);
+      }
+
+      const facts = document.createElement('div');
+      facts.className = 'pulse-facts';
+      const addFact = (label, value, state = '') => {
+        if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return;
+        const fact = document.createElement('div');
+        fact.className = 'pulse-fact';
+        const factLabel = document.createElement('span');
+        factLabel.textContent = label;
+        const factValue = document.createElement('strong');
+        factValue.textContent = state ? `${Number(value).toFixed(2)}${state}` : Number(value).toFixed(2);
+        fact.append(factLabel, factValue);
+        facts.append(fact);
+      };
+      if (routeStrategy === 'downtrend_rsi_recovery_testnet') {
+        const rsiLevel = Number(indicators.rsi_recovery_level);
+        addFact('RSI · recovery level', indicators.rsi, Number.isFinite(rsiLevel) ? ` / ${rsiLevel}` : '');
+        addFact('Trend strength · ADX', marketFacts.adx ?? indicators.adx);
+        addFact('Volatility · ATR', marketFacts.atr_pct ?? indicators.atr_pct, '%');
+      } else if (routeStrategy === 'macro_donchian_ema72') {
+        addFact('Volatility · ATR', indicators.atr_pct, '%');
+        addFact('Entry limit', indicators.max_atr_pct, '%');
+        if (Number.isFinite(close) && Number.isFinite(breakout) && breakout > 0) {
+          const distance = close > breakout ? (close / breakout - 1) * 100 : (breakout / close - 1) * 100;
+          addFact(close > breakout ? 'Above breakout' : 'Distance to breakout', distance, '%');
+        }
+      } else {
+        addFact('Trend strength · ADX', marketFacts.adx ?? indicators.adx);
+        addFact('Volatility · ATR', marketFacts.atr_pct ?? indicators.atr_pct, '%');
+      }
+      if (facts.childElementCount) card.append(facts);
+
+      const foot = document.createElement('div');
+      foot.className = `pulse-entry ${signal === 'BUY' ? 'entry-ready' : ''}`;
+      if (signal === 'SELL') foot.textContent = `SELL · ${readableReason(item?.reason || 'Exit condition met')}`;
+      else if (signal === 'BUY') foot.textContent = 'BUY signal · order still depends on account, risk, and execution checks.';
+      else if (routeStrategy === 'downtrend_rsi_recovery_testnet' && routeEnabled && !exitCheck) {
+        const rsiLevel = Number(indicators.rsi_recovery_level);
+        foot.textContent = `Waiting for RSI to dip below ${Number.isFinite(rsiLevel) ? rsiLevel : 25} and then cross back above it on a completed hourly candle.`;
+      }
+      else foot.textContent = readableReason(item?.reason || router.reason || 'Waiting for a valid strategy entry');
+      card.append(foot);
+    } else if (isDonchian && valid) {
+      const required = Math.max(ema, breakout);
+      const gapPct = Math.max(0, (required / close - 1) * 100);
+      const gates = document.createElement('div');
+      gates.className = 'pulse-gates';
+      for (const [label, level] of [['168-hour high', breakout], ['Long-term trend', ema]]) {
+        const row = document.createElement('div');
+        row.className = 'pulse-gate';
+        const name = document.createElement('span');
+        name.textContent = label;
+        const value = document.createElement('strong');
+        const passed = close > level;
+        const delta = Math.abs((level / close - 1) * 100);
+        value.className = passed ? 'gate-pass' : 'gate-wait';
+        value.textContent = passed ? 'Passed' : `${delta.toFixed(1)}% below`;
+        row.append(name, value);
+        gates.append(row);
+      }
+      card.append(gates);
+      const foot = document.createElement('div');
+      foot.className = `pulse-entry ${entryReady ? 'entry-ready' : ''}`;
+      const bothPriceFiltersPass = close > ema && close > breakout;
+      foot.textContent = entryReady ? 'BUY signal · entry conditions met'
+        : bothPriceFiltersPass ? 'Price filters clear · no new BUY signal'
+        : `${gapPct.toFixed(1)}% below the higher required price level`;
+      card.append(foot);
+    } else if (isPullback && validPullback) {
+      const gates = document.createElement('div');
+      gates.className = 'pulse-gates';
+      const macroPassed = Boolean(indicators.macro_bullish);
+      const pullbackPassed = Boolean(indicators.pulled_back);
+      const reclaimPassed = Boolean(indicators.reclaimed);
+      const closeVsEma200 = ((close - ema200) / ema200 * 100);
+      const closeVsEma20 = ((close - ema20) / ema20 * 100);
+      const checks = [
+        ['Macro 200 EMA', macroPassed, `${formatPrice(ema200)} (${closeVsEma200 >= 0 ? '+' : ''}${closeVsEma200.toFixed(1)}%)`],
+        ['Pullback 20 EMA', pullbackPassed, `${formatPrice(ema20)} (${closeVsEma20 >= 0 ? '+' : ''}${closeVsEma20.toFixed(1)}%)`],
+        ['Reclaim 9 EMA', reclaimPassed, `${formatPrice(ema9)}`],
+      ];
+      if (Number.isFinite(Number(indicators.atr_pct))) {
+        const atrVal = Number(indicators.atr_pct);
+        const atrMax = Number(indicators.max_atr_pct || 3.0);
+        checks.push(['ATR band (14)', atrVal <= atrMax, `${atrVal.toFixed(2)}% (≤${atrMax.toFixed(1)}%)`]);
+      }
+      for (const [label, passed, text] of checks) {
+        const row = document.createElement('div');
+        row.className = 'pulse-gate';
+        const name = document.createElement('span');
+        name.textContent = label;
+        const value = document.createElement('strong');
+        value.className = passed ? 'gate-pass' : 'gate-wait';
+        value.textContent = text;
+        row.append(name, value);
+        gates.append(row);
+      }
+      card.append(gates);
+      const foot = document.createElement('div');
+      foot.className = `pulse-entry ${entryReady ? 'entry-ready' : ''}`;
+      foot.textContent = entryReady ? 'BUY signal · pullback reclaim met'
+        : !macroPassed ? 'Awaiting macro uptrend (Close > EMA200)'
+        : !pullbackPassed ? 'In trend · waiting for pullback to EMA20'
+        : !reclaimPassed ? 'Pullback active · waiting for bullish 9 EMA reclaim'
+        : 'Setup complete · checking risk limits';
+      card.append(foot);
+    } else {
+      const reason = document.createElement('div');
+      reason.className = 'pulse-reason';
+      reason.textContent = readableReason(item?.reason || 'Waiting for the next valid strategy signal');
+      card.append(reason);
+    }
+
+    card.addEventListener('click', () => {
+      const select = $('symbol');
+      if ([...select.options].some(option => option.value === symbol)) {
+        select.value = symbol;
+        loadChart();
+        $('market-chart').scrollIntoView({block: 'start'});
+        $('chart-title').textContent = symbol;
+      }
+    });
+    grid.append(card);
+  }
+
+  if (isDynamic) {
+    const routedCount = entries.filter(([, item]) => item?.regime_router?.entry_route_enabled === true).length;
+    const buyCount = entries.filter(([, item]) => String(item?.signal || '').toUpperCase() === 'BUY').length;
+    const sellCount = entries.filter(([, item]) => String(item?.signal || '').toUpperCase() === 'SELL').length;
+    const transitionCount = entries.filter(([, item]) => String(item?.regime_router?.regime || item?.indicators?.regime || '').toLowerCase() === 'transition').length;
+    summary.textContent = `${buyCount} BUY · ${sellCount} SELL · ${routedCount} of ${entries.length} markets have a selected Demo strategy${transitionCount ? ` · ${transitionCount} waiting for regime confirmation` : ''}. Percentages on cards show rule checks passing, not trade success odds.`;
+  } else summary.textContent = isDonchian
+    ? `${readyCount} of ${entries.length} entry setups currently meet both breakout and long-term trend rules.`
+    : isPullback
+    ? `${readyCount} of ${entries.length} markets currently show a confirmed pullback reclaim entry.`
+    : `${readyCount} of ${entries.length} markets currently show a BUY signal from the active strategy.`;
+  updated.textContent = newest ? `Checks updated ${new Date(newest).toLocaleTimeString()}` : `Completed ${d.timeframe || 'market'} checks`;
+}
+
+async function refreshStatus() {
+  try {
+    const r = await fetch('/api/status', { cache: 'no-store' });
+    if (!r.ok) throw Error(`Status unavailable (${r.status})`);
+    const d = await r.json();
+    renderMarketPulse(d);
+    const wideDemo = d.strategy_name === 'WIDE_SWINGS' && d.paper_environment === 'demo';
+    $('spot-profile').textContent = wideDemo ? 'Binance Spot Demo · Wide Swings' : 'Paper-trading dashboard';
+    const lossPause = renderWidePause(d, wideDemo);
+    $('wide-net').hidden = !wideDemo || !d.wide_swings_demo;
+    if (!$('wide-net').hidden) {
+      $('wide-net').textContent = 'Wide Swings · ' + money(d.wide_swings_demo.closed_net) + ' · ' + d.wide_swings_demo.closes + ' closed';
+    }
+
+    $('cash-balance').textContent = d.account_available ? money(d.cash_balance) : 'Unavailable';
+    $('net-worth').textContent = money(d.net_worth);
+    const closed = $('closed-net');
+    closed.textContent = money(d.realized_pnl);
+    closed.className = 'metric ' + (d.realized_pnl < 0 ? 'negative' : d.realized_pnl > 0 ? 'positive' : '');
+    $('closed-count').textContent = (d.total_trades ?? '—') + ' verified closes' +
+      (d.incomplete_trade_accounting || d.closed_trade_accounting_review_available ? ' · fee review pending' : '');
+    const unprotected = Object.entries(d.positions || {}).filter(([,pos]) => pos.stop_policy === 'operator_no_stop').map(([symbol]) => symbol);
+    $('spot-protection').hidden = !unprotected.length;
+    $('spot-protection-text').textContent = unprotected.join(', ') + ' · No automatic stop-loss.';
+    const p = $('pnl');
+    p.textContent = money(d.total_gain_loss);
+    p.className = d.total_gain_loss > 0 ? 'positive' : d.total_gain_loss < 0 ? 'negative' : '';
+    $('open-count').textContent = `${d.positions_count} / ${d.max_positions}`;
+
+    const paperName = d.fallback_simulated ? `Simulated (${d.paper_environment || 'paper'} fallback)` :
+                      d.paper_environment === 'demo' ? 'Binance Demo' :
+                      d.paper_environment === 'testnet' ? 'Spot Testnet' :
+                      (d.paper_environment || 'paper environment');
+    $('mode').textContent = d.viewer_mode ? 'Viewer access' : d.paper_trading ? `Paper trading · ${paperName} · no real orders` : 'Live mode reported';
+
+    const paused = d.entry_mode === 'EXIT_ONLY';
+    const manualResume = Boolean(d.manual_resume_available || d.review_required);
+    const haltLocked = Boolean(d.halted && !manualResume);
+    const action = $('entry-control');
+    action.textContent = manualResume ? 'Review & resume' : haltLocked ? 'Safety halt active' : paused ? 'Resume entries' : 'Pause entries';
+    action.dataset.manualReview = manualResume ? '1' : '0';
+    action.dataset.manualPositionRecovery = d.manual_position_policy_recovery_available ? '1' : '0';
+    action.dataset.manualOperatorPositions = d.manual_operator_positions_present ? '1' : '0';
+    action.dataset.partialEntryReviewSymbol = d.partial_entry_review_symbol || '';
+    action.dataset.feeReviewSymbols = (d.fee_review_symbols || []).join(', ');
+    action.dataset.intent = (paused || manualResume) ? 'resume' : 'pause';
+    action.disabled = haltLocked || (paused && !d.resume_available && !manualResume);
+
+    const demoResetReview = $('review-demo-reset');
+    const showDemoResetReview = Boolean(d.demo_reset_review_available);
+    demoResetReview.hidden = !showDemoResetReview;
+    demoResetReview.style.display = showDemoResetReview ? 'inline-flex' : 'none';
+    demoResetReview.disabled = false;
+
+    const demoBalanceReview = $('review-demo-balance');
+    const showDemoBalanceReview = Boolean(d.demo_balance_review_available && /^[A-Z0-9]{2,16}$/.test(d.demo_balance_review_asset || ''));
+    demoBalanceReview.hidden = !showDemoBalanceReview;
+    demoBalanceReview.style.display = showDemoBalanceReview ? 'inline-flex' : 'none';
+    demoBalanceReview.disabled = false;
+
+    $('control-status').textContent = manualResume ? `Safety-halt review is ready (${d.halt_reason}). Verify the configured paper account before confirming.` :
+                                      d.halted ? d.halt_reason :
+                                      paused ? 'New entries are paused. Existing positions remain monitored.' :
+                                      (!d.exchange_reconciled ? 'Account reconciliation pending' : '');
+
+    if (d.halted && !manualResume && d.manual_resume_block_reason) {
+      $('control-status').textContent = d.manual_resume_block_reason;
+    }
+    const positionsLink = $('review-positions-link');
+    const positionIsNextBlocker = Boolean(d.halted && !manualResume && d.positions_count > 0 && !d.unresolved_orders_count && d.account_available && (d.exchange_reconciled || String(d.halt_reason || '').startsWith('Exchange stop filled')) && !d.manual_position_policy_recovery_available);
+    const needsPositionReview = positionIsNextBlocker;
+    positionsLink.hidden = !needsPositionReview;
+    positionsLink.style.display = needsPositionReview ? 'inline-flex' : 'none';
+
+    const hasIssue = Boolean(d.account_issue || !d.account_available);
+    const alertBox = $('account-alert');
+    alertBox.hidden = !hasIssue;
+    alertBox.style.display = hasIssue ? 'flex' : 'none';
+    $('account-message').textContent = d.account_issue || (!d.account_available ? 'Account balance is unavailable; new trading is blocked.' : '');
+
+    const showSmoke = Boolean(d.paper_trading && d.paper_environment === 'testnet' && !d.fallback_simulated);
+    const recoveryButton = $('reconcile-external-close');
+    const showExternalRecovery = Boolean(d.external_close_recovery_available);
+    recoveryButton.hidden = !showExternalRecovery;
+    recoveryButton.style.display = showExternalRecovery ? 'inline-flex' : 'none';
+    $('reconcile-demo-sell-help').hidden = !showExternalRecovery;
+    $('reconcile-demo-sell-help').style.display = showExternalRecovery ? 'block' : 'none';
+    const closedTradeReview = $('review-closed-trade');
+    const showClosedTradeReview = Boolean(d.closed_trade_accounting_review_available);
+    closedTradeReview.hidden = !showClosedTradeReview;
+    closedTradeReview.style.display = showClosedTradeReview ? 'inline-flex' : 'none';
+    const smokeBtn = $('testnet-smoke');
+    smokeBtn.hidden = !showSmoke;
+    smokeBtn.style.display = showSmoke ? 'inline-flex' : 'none';
+    smokeBtn.disabled = d.halted || !d.account_available || !d.exchange_reconciled || d.positions_count > 0 || d.testnet_smoke_attempted;
+    smokeBtn.textContent = d.testnet_smoke_attempted ? '✓ Smoke trade verified' : 'One-time Testnet smoke trade · up to $10';
+    if (d.testnet_smoke_attempted) {
+      smokeBtn.title = 'Order routing check passed: buy, sell, and safety stops confirmed.';
+    } else {
+      smokeBtn.title = '';
+    }
+
+    $('connection').textContent = d.viewer_mode
+      ? 'Market data connected'
+      : d.halted ? 'Safety halt active'
+      : lossPause ? 'Wide Swings paused after losses'
+      : paused ? 'New entries paused'
+      : d.account_available && d.exchange_reconciled
+      ? `${d.exchange} · ${d.fallback_simulated ? 'simulated wallet' : 'account verified'} · updated ${new Date().toLocaleTimeString()}`
+      : d.account_available
+      ? `${d.exchange} · balance loaded, trading blocked`
+      : 'Account unavailable · trading blocked';
+    $('dot').className = d.viewer_mode || (d.account_available && d.exchange_reconciled && !d.halted && !paused && !lossPause) ? 'dot ok' : 'dot bad';
+
+    latestPairs = Object.keys(d.prices || {});
+    const sel = $('symbol'), old = sel.value;
+    if (latestPairs.join('|') !== [...sel.options].map(o => o.value).join('|')) {
+      sel.replaceChildren();
+      for (const pair of latestPairs) {
+        const o = document.createElement('option');
+        o.value = pair;
+        o.textContent = pair;
+        sel.append(o);
+      }
+      if (latestPairs.includes(old)) sel.value = old;
+      if (sel.value) loadChart();
+    }
+  } catch (e) {
+    $('connection').textContent = e.message;
+    $('dot').className = 'dot bad';
+  }
+}
+
+function renderWidePause(d, wideDemo) {
+  const paused = Boolean(wideDemo && d.route_halts?.wide_swings && !d.viewer_mode);
+  const banner = $('wide-loss-alert');
+  const review = $('wide-loss-review');
+  banner.hidden = !paused;
+  banner.style.display = paused ? 'flex' : 'none';
+  review.disabled = !paused || !d.paper_trading || d.fallback_simulated || d.halted ||
+    !d.account_available || !d.exchange_reconciled || d.unresolved_orders_count !== 0 ||
+    Object.keys(d.route_halts).length !== 1 || review.dataset.busy === '1';
+  if (paused) {
+    $('wide-loss-reason').textContent = d.route_halts.wide_swings +
+      (review.disabled ? ' Check account and order status before review.' : ' Review the recent losses before restarting.');
+  }
+  return paused;
+}
+
+$('wide-loss-review').addEventListener('click', async () => {
+  const button = $('wide-loss-review');
+  if (button.disabled || !confirm('Reset the Wide Swings loss count after rechecking the Demo account? Automatic entries can resume if all other checks pass. Daily loss and drawdown limits stay in place.')) return;
+  button.disabled = true;
+  button.dataset.busy = '1';
+  const status = $('control-action-status');
+  status.hidden = false;
+  status.textContent = 'Checking the Demo account and saved orders…';
+  try {
+    const r = await fetch('/api/clear-route-halts', {method:'POST', headers:{'Content-Type':'application/json'}});
+    const data = await r.json();
+    status.textContent = data.message || data.error || 'Check the latest Demo status.';
+    status.dataset.result = r.ok ? 'success' : 'error';
+  } catch {
+    status.textContent = 'Review result unavailable. Check the latest Demo status.';
+    status.dataset.result = 'error';
+  } finally {
+    button.dataset.busy = '0';
+    await refreshStatus();
+  }
+});
+
+$('symbol').addEventListener('change', loadChart);
+$('timeframe').addEventListener('change', () => {
+  document.querySelectorAll('.chart-timeframe-pills .chart-pill').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.tf === $('timeframe').value);
+  });
+  loadChart();
+});
+
+initChartInteractivity();
+refreshStatus();
+setInterval(refreshStatus, 10000);
+setInterval(loadChart, 30000);
+
+$('entry-control').addEventListener('click', async () => {
+  const paused = $('entry-control').dataset.intent === 'resume';
+  const manualReview = paused && $('entry-control').dataset.manualReview === '1';
+  const manualPositionRecovery = $('entry-control').dataset.manualPositionRecovery === '1';
+  const manualOperatorPositions = $('entry-control').dataset.manualOperatorPositions === '1';
+  const partialEntryReviewSymbol = $('entry-control').dataset.partialEntryReviewSymbol;
+  const feeReviewSymbols = $('entry-control').dataset.feeReviewSymbols;
+  const reviewText = partialEntryReviewSymbol
+    ? `Review the partial fill for ${partialEntryReviewSymbol}. The bot will recheck balances and the protective stop before resuming new Demo entries. The existing position stays open.`
+    : feeReviewSymbols
+    ? `Review the verified Demo trade accounting. The bot will recheck balances and protective stops for ${feeReviewSymbols} before resuming new entries.`
+    : manualOperatorPositions
+    ? 'Review Binance Demo. Manual positions stay open with current stop settings.\nNo order is sent. New bot entries resume after checks pass.'
+    : manualPositionRecovery
+    ? 'Review Binance Demo. The manual position and stop setting stay unchanged.\nNo order is sent. Daily and drawdown limits remain active.'
+    : 'Review Binance Demo: no unresolved orders or bot positions.\nNo order is sent. Starting balance may update; trade history stays.';
+  if (manualReview && !confirm(reviewText)) return;
+  if (paused && !manualReview && !confirm('Check account and resume new entries?\nNo order is sent by this confirmation.')) return;
+  if (!paused && !confirm('Pause new entries? Open positions will still be monitored.')) return;
+  $('entry-control').disabled = true;
+  $('control-status').textContent = paused ? 'Checking the account before resuming…' : 'Pausing new entries…';
+  try {
+    const r = await fetch(paused ? '/api/resume' : '/api/exit-only', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: paused ? JSON.stringify({ manual_review_confirmed: manualReview }) : undefined
+    });
+    const d = await r.json();
+    $('control-status').textContent = d.message || 'Trading control updated';
+    if (!r.ok) throw Error(d.message || 'Unable to change entry mode');
+    refreshStatus();
+  } catch (e) {
+    $('control-status').textContent = e.message;
+    refreshStatus();
+  }
+});
+
+$('review-demo-reset').addEventListener('click', async () => {
+  const confirmed = confirm('Confirm Binance Demo was reset and no orders or bot positions remain.\nCurrent balances become the new baseline. History stays. Bot remains paused; no order is sent.');
+  if (!confirmed) return;
+  $('review-demo-reset').disabled = true;
+  $('control-status').textContent = 'Checking the reset Binance Demo account; trading stays paused…';
+  try {
+    const r = await fetch('/api/review-demo-reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ demo_reset_confirmed: true })
+    });
+    const d = await r.json();
+    $('control-status').textContent = d.message || 'Demo reset review finished.';
+    if (!r.ok) throw Error(d.message || 'Demo reset review failed');
+  } catch (e) {
+    $('control-status').textContent = e.message;
+  } finally {
+    refreshStatus();
+  }
+});
+
+$('review-demo-balance').addEventListener('click', async () => {
+  const actionStatus = $('control-action-status');
+  try {
+    const statusResponse = await fetch('/api/status', { cache: 'no-store' });
+    if (!statusResponse.ok) throw Error(`Could not refresh the account status (${statusResponse.status}).`);
+    const status = await statusResponse.json();
+    const asset = status.demo_balance_review_asset;
+    if (!status.demo_balance_review_available || !/^[A-Z0-9]{2,16}$/.test(asset || '')) {
+      actionStatus.hidden = false;
+      actionStatus.textContent = `Balance review unavailable: ${status.manual_resume_block_reason || status.account_issue || 'the account check no longer reports an eligible single-asset mismatch'}.`;
+      refreshStatus();
+      return;
+    }
+    const confirmed = confirm(`Binance Demo ${asset} balance differs from the saved record. Accept the current balance after accounting for tracked positions?\nPositions and trade P&L stay unchanged. Cause is unverified. Entries stay paused; no order is sent.`);
+    if (!confirmed) return;
+    $('review-demo-balance').disabled = true;
+    actionStatus.hidden = false;
+    actionStatus.textContent = `Checking Binance Demo ${asset} balance; entries stay paused…`;
+    const r = await fetch('/api/review-demo-balance', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ balance_review_confirmed: true, asset })
+    });
+    const result = await r.json();
+    actionStatus.textContent = result.message || (r.ok ? 'Demo balance review finished.' : `Balance review failed (${r.status}).`);
+    actionStatus.dataset.result = r.ok ? 'success' : 'error';
+  } catch (e) {
+    actionStatus.hidden = false;
+    actionStatus.dataset.result = 'error';
+    actionStatus.textContent = e.message;
+  } finally {
+    $('review-demo-balance').disabled = false;
+    refreshStatus();
+  }
+});
+
+$('reconcile-external-close').addEventListener('click', async () => {
+  const d = await (await fetch('/api/status', { cache: 'no-store' })).json();
+  const candidates = Object.entries(d.positions || {}).filter(([, p]) => p.order_id && !p.stop_order_id);
+  if (candidates.length !== 1) {
+    $('control-action-status').hidden = false;
+    $('control-action-status').textContent = 'Recovery requires exactly one tracked Demo position without a saved stop.';
+    return;
+  }
+  const [symbol, position] = candidates[0];
+  const terminalSell = Boolean(d.terminal_demo_sell_recovery_available);
+  if (terminalSell) {
+    if (!confirm(`Verify the saved ${symbol} Demo sell and remaining balance?\nNo order is sent. Safety pause stays active.`)) return;
+    const button = $('reconcile-external-close');
+    button.disabled = true;
+    $('control-action-status').hidden = false;
+    $('control-action-status').textContent = 'Checking the saved sell and remaining Binance balance…';
+    try {
+      const r = await fetch('/api/reconcile-external-close', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol, terminal_sell: true })
+      });
+      const result = await r.json();
+      await refreshStatus();
+      $('control-action-status').hidden = false;
+      $('control-action-status').textContent = result.message || 'Demo sell reconciliation finished.';
+    } catch (e) {
+      $('control-action-status').hidden = false;
+      $('control-action-status').textContent = `Reconciliation failed: ${e.message}`;
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
+  const sellOrderId = prompt(`Enter the Binance Demo SELL order number for ${symbol}. Only continue if the sell is already filled in Binance Demo. Check Order History first; this button does not place a sell.`);
+  if (!sellOrderId) return;
+  if (!confirm(`Confirm Binance Demo shows buy ${position.order_id}, sell ${sellOrderId}, no open orders, and only below-minimum dust?\nNo order is sent; P&L stays pending review.`)) return;
+  const button = $('reconcile-external-close');
+  button.disabled = true;
+  $('control-action-status').hidden = false;
+  $('control-action-status').textContent = 'Verifying the two Binance Demo fills and remaining balance…';
+  try {
+    const r = await fetch('/api/reconcile-external-close', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol, buy_order_id: String(position.order_id), sell_order_id: sellOrderId.trim() })
+    });
+    const result = await r.json();
+    await refreshStatus();
+    $('control-action-status').hidden = false;
+    $('control-action-status').textContent = result.message || 'External close reconciliation finished.';
+  } catch (e) {
+    $('control-action-status').hidden = false;
+    $('control-action-status').textContent = `Reconciliation failed: ${e.message}`;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('review-closed-trade').addEventListener('click', async () => {
+  if (!confirm('Recheck saved Demo buy/sell fills, fees, and dust?\nNo order is sent. P&L changes only if records match.')) return;
+  const button = $('review-closed-trade');
+  button.disabled = true;
+  $('control-status').textContent = 'Rechecking Binance Demo orders, fills, fees and remaining dust…';
+  try {
+    const r = await fetch('/api/reconcile-closed-trade', { method: 'POST' });
+    const result = await r.json();
+    $('control-status').textContent = result.message || 'Closed-trade review finished.';
+    if (!r.ok) throw Error(result.message || 'Closed-trade review needs attention');
+  } catch (e) {
+    $('control-status').textContent = e.message;
+  } finally {
+    button.disabled = false;
+    await refreshStatus();
+  }
+});
+
+$('emergency-stop').addEventListener('click', async () => {
+  if (!confirm('Cancel open orders and market-close bot positions?\nTrading will halt until reviewed.')) return;
+  $('emergency-stop').disabled = true;
+  $('control-status').textContent = 'Emergency stop running…';
+  try {
+    const r = await fetch('/api/emergency-stop', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+    const d = await r.json();
+    $('control-status').textContent = d.message || 'Emergency stop completed';
+    if (!r.ok) throw Error(d.message || 'Emergency stop needs operator attention');
+    refreshStatus();
+  } catch (e) {
+    $('control-status').textContent = e.message;
+    $('emergency-stop').disabled = false;
+  }
+});
+
+$('run-cycle').addEventListener('click', async () => {
+  const btn = $('run-cycle');
+  btn.disabled = true;
+  $('control-status').textContent = 'Running strategy and market check…';
+  try {
+    const r = await fetch('/api/run-cycle', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({}));
+      throw Error(err.error || `Check failed (${r.status})`);
+    }
+    $('control-status').textContent = 'Strategy check finished successfully.';
+    refreshStatus();
+  } catch (e) {
+    $('control-status').textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('reconcile-orders').addEventListener('click', async () => {
+  const btn = $('reconcile-orders');
+  const actionStatus = $('control-action-status');
+  btn.disabled = true;
+  actionStatus.hidden = false;
+  actionStatus.dataset.result = '';
+  actionStatus.textContent = 'Checking saved orders and account state. No trade will be placed…';
+  try {
+    const r = await fetch('/api/reconcile-orders-only', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+    const d = await r.json().catch(() => ({}));
+    actionStatus.textContent = d.message || `Order reconciliation needs attention (${r.status}).`;
+    actionStatus.dataset.result = r.ok ? 'success' : 'error';
+    refreshStatus();
+  } catch (e) {
+    actionStatus.dataset.result = 'error';
+    actionStatus.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('test-alert').addEventListener('click', async () => {
+  const btn = $('test-alert');
+  btn.disabled = true;
+  $('control-status').textContent = 'Dispatching test alert…';
+  try {
+    const r = await fetch('/api/test-notification', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+    const d = await r.json();
+    $('control-status').textContent = d.message || (r.ok ? 'Test alert sent!' : 'Test alert failed');
+  } catch (e) {
+    $('control-status').textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('testnet-smoke').addEventListener('click', async () => {
+  if (!confirm('Send a one-time Binance Spot Testnet market buy of at most $10, then immediately submit the matching sell? This is an order-routing check, not a strategy signal.')) return;
+  $('testnet-smoke').disabled = true;
+  $('control-status').textContent = 'Submitting Testnet buy and sell…';
+  try {
+    const r = await fetch('/api/testnet-smoke-trade', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+    const d = await r.json();
+    if (!r.ok) throw Error(d.error || 'Smoke trade needs operator attention');
+    $('control-status').textContent = `Testnet smoke complete · ${d.symbol} · buy ${d.buy_order_id} / sell ${d.sell_order_id} · ${d.accounting_complete ? ('net P&L ' + money(d.pnl_net_fees)) : 'fees incomplete'}`;
+    refreshStatus();
+  } catch (e) {
+    $('control-status').textContent = e.message;
+    refreshStatus();
+  }
+});
+</script></body></html>
+

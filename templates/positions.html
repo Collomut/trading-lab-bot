@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Positions · Trading Lab</title>
+  <link rel="stylesheet" href="/assets/app.css?v=m9">
+  <script src="/assets/app.js?v=m9" defer></script>
+</head>
+<body>
+  <!--PAPER_NAV-->
+  <main class="container">
+    <header class="page-head">
+      <div><div class="eyebrow">Portfolio</div><h1>Open positions</h1></div>
+      <div class="status"><span id="dot" class="dot"></span><span id="state" data-skeleton aria-busy="true">Loading…</span></div>
+    </header>
+    <p class="help">Review the estimated net result, then close a position at market whenever you choose. Exchange-hosted stops stay in place until the close is submitted. Estimates include the recorded entry fee and an estimated 0.1% sell fee; the actual fill can differ. “Review pending” estimates are indicative only.</p>
+    <p id="close-status" class="help" aria-live="polite"></p>
+    <div id="positions" class="table-wrap positions-table"><div class="empty" data-skeleton aria-busy="true">Loading…</div></div>
+    <footer>Estimated net P&amp;L is not a guaranteed exit value; it excludes market slippage and may not match your fee tier. <a href="/terms#position">Position definitions</a></footer>
+  </main>
+  <script>
+    const money = value => value === null || value === undefined
+      ? 'Unavailable'
+      : '$' + Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const priceText = value => value === null || value === undefined
+      ? 'Unavailable'
+      : '$' + Number(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+    const cell = (row, value, className = '') => {
+      const td = document.createElement('td');
+      td.textContent = value;
+      if (className) td.className = className;
+      row.append(td);
+      return td;
+    };
+    const closeStatus = document.getElementById('close-status');
+
+    async function submitClose(symbol, allowLossClose) {
+      const response = await fetch('/api/close-position', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol, allow_loss_close: allowLossClose }),
+      });
+      return response.json();
+    }
+
+    async function closePosition(symbol, position, button) {
+      const estimate = money(position.estimated_net_pnl);
+      const pct = position.estimated_net_pnl_pct === null || position.estimated_net_pnl_pct === undefined
+        ? '' : ` (${Number(position.estimated_net_pnl_pct).toFixed(2)}%)`;
+      const estimatedFeeRate = Number(position.estimated_exit_fee_rate ?? 0.001);
+      const feeLabel = `${(estimatedFeeRate * 100).toFixed(2)}%`;
+      const confirmation = `Close ${symbol} at market?\nEstimated net: ${estimate}${pct} (includes estimated ${feeLabel} sell fee).\nFinal result may differ.`;
+      if (!confirm(confirmation)) return;
+
+      button.disabled = true;
+      closeStatus.textContent = `Submitting market close for ${symbol}…`;
+      closeStatus.className = 'help';
+      try {
+        let result = await submitClose(symbol, false);
+        if (result.requires_confirmation) {
+          const remainingProtection = position.route === 'manual_operator'
+            ? 'Exchange stop remains active.'
+            : 'Bot stop monitoring remains active.';
+          const override = confirm(`${result.message}\nNo order has been sent yet. Close anyway?\n${remainingProtection}`);
+          if (!override) {
+            closeStatus.textContent = 'No order submitted. The position remains open and its protective stop stays in place.';
+            return;
+          }
+          result = await submitClose(symbol, true);
+        }
+        closeStatus.textContent = result.message || 'Close request completed.';
+        closeStatus.className = `help ${result.success ? 'positive' : 'negative'}`;
+        if (result.success) await refresh();
+      } catch (error) {
+        closeStatus.textContent = error instanceof TypeError
+          ? 'Connection lost; sell result is unknown. Check Binance order history before retrying.'
+          : `Close request failed (${error.name}). Check Logs and Binance order history.`;
+        closeStatus.className = 'help negative';
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function refresh() {
+      try {
+        const response = await fetch('/api/status', { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw Error(data.error || `Status request failed (${response.status}).`);
+        const wrap = document.getElementById('positions');
+        const entries = Object.entries(data.positions || {});
+        wrap.replaceChildren();
+        if (!entries.length) {
+          const empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent = 'No open positions tracked';
+          wrap.append(empty);
+        } else {
+          const table = document.createElement('table');
+          const header = table.createTHead().insertRow();
+          ['Pair', 'Qty', 'Entry', 'Price', 'Estimated net P&L', 'App stop', 'Target / exit', 'Stop', 'Action'].forEach(label => {
+            const th = document.createElement('th');
+            th.textContent = label;
+            header.append(th);
+          });
+          const body = table.createTBody();
+          for (const [symbol, position] of entries) {
+            const row = body.insertRow();
+            cell(row, position.route === 'manual_operator' ? `${symbol} · Manual Demo` : symbol);
+            cell(row, Number(position.amount).toPrecision(7));
+            cell(row, priceText(position.entry_price));
+            cell(row, priceText(position.current_price));
+            const reviewPending = position.pnl_review_required === true;
+            const result = reviewPending ? position.indicative_net_pnl : position.estimated_net_pnl;
+            const resultPct = reviewPending ? position.indicative_net_pnl_pct : position.estimated_net_pnl_pct;
+            const resultLabel = `${reviewPending && result !== null && result !== undefined ? '~' : ''}${money(result)}${resultPct === null || resultPct === undefined ? '' : ` (${Number(resultPct).toFixed(2)}%)`}${reviewPending && result !== null && result !== undefined ? ' · Review pending' : ''}`;
+            cell(row, resultLabel, result === null || result === undefined ? '' : result >= 0 ? 'positive' : 'negative');
+            cell(row, position.stop_policy === 'operator_no_stop' ? 'None · manual monitoring' : priceText(position.stop_loss_price));
+            cell(row, position.take_profit_price === null
+              ? (position.route === 'manual_operator' ? 'No target · manual close' : position.exit_policy === 'ema36_signal' ? 'EMA36 close' : 'EMA72 close')
+              : `${priceText(position.take_profit_price)}${position.exit_policy === 'wide_swings' ? ' / 48h exit' : position.exit_policy === 'ema72_signal' ? ' / EMA72 exit' : position.exit_policy === 'ema36_signal' ? ' / EMA36 exit' : ''}`);
+            cell(row, position.stop_policy === 'operator_no_stop' ? 'Not set' : position.break_even_activated ? 'Trailing' : 'Initial');
+            const action = row.insertCell();
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'button secondary close-position-btn';
+            button.textContent = 'Close position';
+            button.addEventListener('click', () => closePosition(symbol, position, button));
+            action.append(button);
+          }
+          wrap.append(table);
+        }
+        document.getElementById('state').textContent = `${entries.length} tracked · ${data.halted ? 'Paused' : 'Active'} · ${new Date().toLocaleTimeString()}`;
+        document.getElementById('dot').className = `dot ${data.halted ? 'bad' : 'ok'}`;
+      } catch (error) {
+        document.getElementById('state').textContent = error.message;
+        document.getElementById('dot').className = 'dot bad';
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 10000);
+  </script>
+</body>
+</html>
