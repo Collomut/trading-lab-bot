@@ -82,6 +82,34 @@
     @media(max-width:850px){.actual-kpis,.views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.views button{padding:9px 4px}}
     @media(max-width:550px){.actual-kpis{grid-template-columns:1fr}.reason{grid-template-columns:1.2fr 1fr 28px}}
     @media(prefers-reduced-motion:no-preference){@keyframes appear{from{opacity:.4;transform:translateY(4px)}}#actual,#research,#archive,#simulations{animation:appear .2s ease-out}}
+    #results-lab {min-width:0;font-variant-numeric:tabular-nums}
+    #results-lab h2,#results-lab h3 {margin:0;font-size:19px;line-height:1.4}
+    #results-lab p {margin:7px 0 14px;line-height:1.55}
+    .rl-head,.rl-settings {display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+    .rl-head .funding-controls {margin:0}
+    .rl-settings {margin-bottom:14px}
+    .rl-settings label {flex:1 1 155px;min-width:0;color:var(--muted);font-size:12px;font-weight:600}
+    .rl-settings select {display:block;font:inherit;font-size:14px;margin-top:5px;padding:9px 8px;width:100%;border:1px solid var(--line);border-radius:9px;background:var(--paper);color:var(--ink)}
+    .rl-report {margin:14px 0}
+    #rl-grid {margin:20px 0 13px}
+    .rl-row {display:grid;grid-template-columns:1.35fr 1.2fr 1fr 1fr 1fr;align-items:start;gap:12px;padding:17px 12px;border-top:1px solid var(--line);font-size:15px}
+    .rl-row strong,.rl-row small {display:block;overflow-wrap:anywhere}
+    .rl-row small {margin-top:6px;color:var(--muted);font-size:12px;line-height:1.4}
+    .rl-row.rl-baseline {background:var(--soft);border-radius:10px;border:0}
+    .rl-row.rl-headings {color:var(--muted);font-size:12px;border:0;padding:0 12px 10px}
+    .rl-row b {display:none}
+    .rl-row .rl-ahead {color:var(--chart-accent);font-weight:700}
+    .rl-meter {display:block;height:5px;border-radius:4px;background:var(--line);margin-top:9px;overflow:hidden}
+    .rl-meter i {display:block;height:100%;background:var(--chart-accent)}
+    .rl-meter.negative i {background:var(--muted)}
+    @media(max-width:760px){
+      .rl-row {grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
+      .rl-row>div:first-child {grid-column:1/-1}
+      .rl-row.rl-headings {display:none}
+      .rl-row b {display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+      .rl-settings {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+      #results-lab .rl-report {padding:12px}
+    }
   </style>
 </head>
 <body>
@@ -94,9 +122,34 @@
   <div class="funding-controls views" role="group" aria-label="Experiment views">
     <button type="button" data-view="demo" aria-pressed="true">Demo activity</button>
     <button type="button" data-view="matched" aria-pressed="false">Strategy comparison</button>
+    <button type="button" data-view="tests" aria-pressed="false">Daily tests &amp; AI</button>
     <button type="button" data-view="execution" aria-pressed="false">Execution research</button>
     <button type="button" data-view="archive" aria-pressed="false">Research history</button>
   </div>
+  <section id="results-lab" hidden aria-labelledby="rl-title">
+    <div class="rl-head">
+      <div><h2 id="rl-title">Strategy tests</h2><p class="help">Simulated on 10,000 USDT · Separate from Demo trades</p></div>
+      <div class="funding-controls" role="group" aria-label="Report source">
+        <button type="button" data-study="daily" aria-pressed="true">Daily tests</button>
+        <button type="button" data-study="weekly" aria-pressed="false">Weekly AI</button>
+      </div>
+    </div>
+    <p id="rl-status" class="help" role="status">Loading research…</p>
+    <div class="card rl-report" id="rl-report" hidden>
+      <div class="rl-settings">
+        <label>Report<select id="rl-day"></select></label>
+        <label id="rl-track-label">Period<select id="rl-track"><option value="forward">Forward test</option><option value="explore">Exploratory</option></select></label>
+        <label id="rl-layout-label">Holdings<select id="rl-layout"><option value="clear">No manual holdings</option><option value="manual">BTC &amp; XRP excluded</option></select></label>
+        <label>Execution<select id="rl-case"></select></label>
+      </div>
+      <p id="rl-period" class="help"></p>
+      <h3 id="rl-verdict"></h3>
+      <p id="rl-note" class="help"></p>
+      <div id="rl-grid"></div>
+      <p class="help" id="rl-method"></p>
+    </div>
+    <p class="help">Daily at 15:00 · AI review Wednesdays at 15:15 · Kigali time</p>
+  </section>
   <section id="actual" aria-labelledby="actual-title">
     <h2 id="actual-title">Wide Swings orders</h2>
     <p class="help" id="actual-period" role="status">Reading the Demo order history…</p>
@@ -767,9 +820,126 @@ for (const button of document.querySelectorAll('[data-lab-role]')) {
 for (const key of ['lab-reason','lab-source']) $(key).addEventListener('change', () => { labPage=0; renderMisses(); });
 $('lab-prev').addEventListener('click', () => { labPage--; renderMisses(); });
 $('lab-next').addEventListener('click', () => { labPage++; renderMisses(); });
+// Compare only matching windows. Daily figures are cumulative by cohort.
+const strategyReports = (() => {
+  let data, source = 'daily', loading = false, loadedAt = 0;
+  const el = id => $('rl-' + id);
+  const cases = {normal:'Normal', delayed:'Delayed', severe:'Severe'};
+  const names = {wide:'Wide Swings', turnover:'Volume breakout', flush:'Price recovery', breadth:'Market recovery'};
+  const notes = {wide:'Benchmark',turnover:'24h high with strong volume',flush:'Bounce above a 24h low',breadth:'At least six rising markets'};
+  const labels = ['Strategy','Closed net · USDT','Closed trades','Closes / day','Max drawdown'];
+  function options(id, items, keep) {
+    const select=el(id), previous=keep ? select.value : '';
+    select.replaceChildren(...items.map(([k,v])=>new Option(v,k)));
+    if (items.some(([k])=>k === previous)) select.value=previous;
+  }
+  function node(tag,text,cls='') {
+    const n=document.createElement(tag);
+    n.className=cls;
+    n.textContent=text;
+    return n;
+  }
+  const fmt=(n,k)=>n==null?'—':k===0?signed.format(n):k===1?String(n):k===3?percent(n):money.format(n);
+  function grid(rows,days) {
+    const grid=el('grid');
+    const header=node('div','','rl-row rl-headings');
+    labels.forEach(label=>header.append(node('span',label)));
+    grid.replaceChildren(header);
+    const numbers=r=>[r.net,r.closes,r.closes==null?null:r.closes/days,r.dd];
+    const ref=numbers(rows[0]);
+    const scale=ref.map((_,i)=>Math.max(.000001,...rows.map(r=>Math.abs(numbers(r)[i]??0))));
+    rows.forEach((r,index)=>{
+      const block=node('div','','rl-row'+(index?'':' rl-baseline'));
+      const name=node('div','');
+      name.append(node('strong',r.name),node('small',r.note));
+      if (r.open!=null) name.append(node('small',r.open+' open · '+r.fills+' filled'+(r.halted?' · Halted':'')));
+      block.append(name);
+      numbers(r).forEach((n,k)=>{
+        const cell=node('div','');
+        cell.append(node('b',labels[k+1]),node('strong',fmt(n,k)));
+        if (n!=null) {
+          const bar=node('span','','rl-meter'+(n<0?' negative':''));
+          const fill=node('i','');
+          fill.style.width=(100*Math.abs(n)/scale[k])+'%';
+          bar.append(fill);
+          cell.append(bar);
+        }
+        if (index && n!=null && ref[k]!=null) {
+          const delta=n-ref[k], better=k===3?delta<0:delta>0;
+          const change=Math.abs(delta)<.000001?'Same as Wide':(k===1?(delta>0?'+':'')+delta:signed.format(delta))+
+            (k===3?' pp':'')+' vs Wide';
+          cell.append(node('small',change,better?'rl-ahead':''));
+        }
+        if (k===0 && r.marked!=null) cell.append(node('small',signed.format(r.marked)+' incl. open'));
+        block.append(cell);
+      });
+      grid.append(block);
+    });
+  }
+  function render(reset=false) {
+    if (!data) return;
+    const ai=source==='weekly', list=ai?data.weekly:data.days;
+    for (const b of document.querySelectorAll('[data-study]')) b.setAttribute('aria-pressed',String(b.dataset.study===source));
+    el('report').hidden=!list.length;
+    el('track-label').hidden=el('layout-label').hidden=ai;
+    if (!list.length) {el('status').textContent='Waiting for the first report.'; return;}
+    const key=r=>ai?r.asof+' '+r.name:String(r.explore.end);
+    options('day',list.map(r=>[key(r),ai?r.asof+' · '+r.name:localTime(r.explore.end)]),!reset);
+    const item=list.find(r=>key(r)===el('day').value);
+    const latest=ai?Date.parse(list[0].asof+'T23:59Z'):list[0].explore.end;
+    const stale=Date.now()-latest>(ai?8*24:27)*3600000;
+    el('status').textContent=(stale?'Update overdue · ':'')+(ai?'Latest AI report · '+list[0].asof:'Latest prices through '+localTime(latest)+' Kigali');
+    const available=Object.entries(cases).filter(([k])=>!ai || item.cases[k]);
+    options('case',available,!reset);
+    const scenario=el('case').value;
+    if (ai) {
+      const days=(Date.parse(item.end)-Date.parse(item.start))/86400000;
+      const [a,b,c,d,e,f]=item.cases[scenario];
+      el('period').textContent=item.start+' to '+item.end+' UTC · '+days+' days · Historical simulation';
+      el('verdict').textContent=item.name+' · '+({rejected:'Rejected',review:'Needs review',inconclusive:'Inconclusive'}[item.decision]);
+      el('note').textContent=item.note || 'Each AI idea uses its own Wide Swings replay over the same dates.';
+      grid([{name:'Wide Swings',note:'Reconstructed benchmark',net:a,closes:b,dd:c},
+            {name:item.name,note:'AI proposal',net:d,closes:e,dd:f}],days);
+      el('method').textContent='A dash means the report omitted that number. A stop threshold is not a measured drawdown. Only reported scenarios appear here.';
+    } else {
+      options('track',item.forward?[['forward','Forward test'],['explore','Exploratory']]:[['explore','Exploratory']],!reset);
+      const cohort=item[el('track').value];
+      const m=cohort.cases[el('layout').value+'_'+scenario];
+      const days=(cohort.end-cohort.start)/86400000;
+      const rows=Object.keys(names).map(k=>({...m[k],name:names[k],note:notes[k]}));
+      const top=rows.filter(r=>r.closes>0).sort((a,b)=>b.net-a.net)[0];
+      el('period').textContent=localTime(cohort.start)+' – '+localTime(cohort.end)+' Kigali · '+money.format(days)+' days · Cumulative';
+      el('verdict').textContent=!top?'No closed trades yet':top.net<=0?'No positive closed result':top.name+' leads on closed profit';
+      el('note').textContent='Net includes trading fees. Estimates including open positions are shown separately. Lower drawdown is better.';
+      grid(rows,days);
+      el('method').textContent='Simulated fees and execution costs per side · '+({normal:'0.30%, 1-minute entry',delayed:'0.68%, 4-minute entry',severe:'0.85%, 5-minute entry'}[scenario])+
+        '. Delayed and severe tests also model missed and partial fills. The holdings filter simulates exclusions. A result here does not switch the bot.';
+    }
+  }
+  async function load(force=false) {
+    if (view!=='tests' || loading || (!force && Date.now()-loadedAt<60000)) return;
+    loading=true;
+    try {
+      const response=await fetch('/api/experiments/results',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+      if (!response.ok) throw Error();
+      const fresh=await response.json();
+      const changed=!data || fresh.days[0]?.explore.end!==data.days[0]?.explore.end || fresh.weekly[0]?.asof!==data.weekly[0]?.asof;
+      data=fresh;
+      render(changed);
+      loadedAt=Date.now();
+    } catch {
+      el('status').textContent=data?'Update failed · Showing the last loaded report.':'Research unavailable. Retrying automatically.';
+    } finally {loading=false;}
+  }
+  for (const b of document.querySelectorAll('[data-study]')) b.addEventListener('click',()=>{source=b.dataset.study; render(true);});
+  for (const id of ['day','track','layout','case']) el(id).addEventListener('change',()=>render());
+  setInterval(()=>load(true),300000);
+  return {load};
+})();
 function renderPair() {
   const archive=view==='archive';
   $('actual').hidden=view!=='demo';
+  $('results-lab').hidden=view!=='tests';
   $('research').hidden=view!=='execution';
   $('archive').hidden=!archive;
   $('simulations').hidden=!archive && view!=='matched';
@@ -799,8 +969,9 @@ for (const button of document.querySelectorAll('[data-pair]')) {
 }
 function routeView(){
   const next=location.hash.slice(1);
-  view=['demo','matched','execution','archive'].includes(next)?next:'demo';
+  view=['demo','matched','tests','execution','archive'].includes(next)?next:'demo';
   renderPair();
+  strategyReports.load();
 }
 for(const b of document.querySelectorAll('[data-view]')) b.addEventListener('click',()=>{
   if (location.hash!=='#'+b.dataset.view) location.hash=b.dataset.view;
