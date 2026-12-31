@@ -631,6 +631,7 @@ class WebDashboard:
         self.app.router.add_get('/api/futures-paper', self.handle_futures_paper_api)
         self.app.router.add_get('/funding-rebound', self.handle_funding_rebound)
         self.app.router.add_get('/api/funding-rebound', self.handle_funding_rebound_api)
+        self.app.router.add_get('/api/experiments/results', self.handle_strategy_research)
         self.app.router.add_get('/api/experiments/execution', self.handle_execution_review)
         self.app.router.add_get('/terms', self.handle_terms)
         self.app.router.add_get('/assets/{name}', self.handle_asset)
@@ -683,6 +684,24 @@ class WebDashboard:
 
     async def handle_experiments(self, request):
         return await self.handle_funding_rebound(request)
+
+    async def handle_strategy_research(self, request):
+        """Aggregate simulation reports from the isolated private reader."""
+        headers = {"Cache-Control": "private, no-store"}
+        try:
+            from aiohttp import ClientSession, ClientTimeout
+            async with ClientSession(timeout=ClientTimeout(total=5)) as client:
+                async with client.get("http://experiment-reports.railway.internal:8796/scores",
+                                      allow_redirects=False) as response:
+                    if response.status != 200 or not 0 < (response.content_length or 0) <= 524288:
+                        raise ValueError("Unavailable")
+                    result = await response.json()
+                    if (not isinstance(result, dict) or set(result) != {"days", "weekly"}
+                            or not all(isinstance(group, list) for group in result.values())):
+                        raise ValueError("Invalid report")
+        except (ClientError, asyncio.TimeoutError, ValueError, TypeError, OverflowError):
+            return web.json_response({"error": "Research unavailable"}, status=503, headers=headers)
+        return web.json_response(result, headers=headers)
 
     async def handle_execution_review(self, request):
         from futures_paper_view import read_execution_review
