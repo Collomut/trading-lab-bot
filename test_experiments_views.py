@@ -62,21 +62,23 @@ class ResearchFeedTests(unittest.TestCase):
                 WebDashboard.handle_strategy_research(None, {}).send(None)
             response = completed.exception.value
             client.get.assert_called_once_with(
-                "http://experiment-reports.railway.internal:8796/scores", allow_redirects=False)
+                "http://experiment-reports.railway.internal:8796/scores/accounts", allow_redirects=False)
             self.assertIn("no-store", response.headers["Cache-Control"])
             return response
 
     def test_score_response(self):
         import json
-        report = {"days": [], "weekly": [{"cases": {"normal": [0, 0, None, 0, 0, None]}}]}
+        report = {"days": [], "accounts": [{"cases": {}, "complete": False}],
+                  "weekly": [{"cases": {"normal": [0, 0, None, 0, 0, None]}}]}
         response = self.fetch(report)
         self.assertEqual(response.status, 200)
         self.assertEqual(json.loads(response.text), report)
 
     def test_rejects_oversize_redirects_and_bad_shapes(self):
         for size, status in [(None, 200), (600000, 200), (20, 302)]:
-            r = self.fetch({"days": [], "weekly": []}, size, status)
+            r = self.fetch({"days": [], "weekly": [], "accounts": []}, size, status)
             self.assertEqual(r.status, 503)
-        r = self.fetch({"days": [], "weekly": [], "unexpected": "private"})
+        self.assertEqual(self.fetch({"days": [], "weekly": [], "accounts": {}}).status, 503)
+        r = self.fetch({"days": [], "weekly": [], "accounts": [], "unexpected": "private"})
         self.assertEqual(r.status, 503)
         self.assertNotIn("private", r.text)

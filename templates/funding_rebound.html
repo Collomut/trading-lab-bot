@@ -122,7 +122,7 @@
   <div class="funding-controls views" role="group" aria-label="Experiment views">
     <button type="button" data-view="demo" aria-pressed="true">Demo activity</button>
     <button type="button" data-view="matched" aria-pressed="false">Strategy comparison</button>
-    <button type="button" data-view="tests" aria-pressed="false">Daily tests &amp; AI</button>
+    <button type="button" data-view="tests" aria-pressed="false">Strategy tests</button>
     <button type="button" data-view="execution" aria-pressed="false">Execution research</button>
     <button type="button" data-view="archive" aria-pressed="false">Research history</button>
   </div>
@@ -131,13 +131,14 @@
       <div><h2 id="rl-title">Strategy tests</h2><p class="help">Simulated on 10,000 USDT · Separate from Demo trades</p></div>
       <div class="funding-controls" role="group" aria-label="Report source">
         <button type="button" data-study="daily" aria-pressed="true">Daily tests</button>
+        <button type="button" data-study="accounts" aria-pressed="false">Weekly accounts</button>
         <button type="button" data-study="weekly" aria-pressed="false">Weekly AI</button>
       </div>
     </div>
     <p id="rl-status" class="help" role="status">Loading research…</p>
     <div class="card rl-report" id="rl-report" hidden>
       <div class="rl-settings">
-        <label>Report<select id="rl-day"></select></label>
+        <label><span id="rl-day-label">Report</span><select id="rl-day"></select></label>
         <label id="rl-track-label">Period<select id="rl-track"><option value="forward">Forward test</option><option value="explore">Exploratory</option></select></label>
         <label id="rl-layout-label">Holdings<select id="rl-layout"><option value="clear">No manual holdings</option><option value="manual">BTC &amp; XRP excluded</option></select></label>
         <label>Execution<select id="rl-case"></select></label>
@@ -148,7 +149,7 @@
       <div id="rl-grid"></div>
       <p class="help" id="rl-method"></p>
     </div>
-    <p class="help">Daily at 15:00 · AI review Wednesdays at 15:15 · Kigali time</p>
+    <p class="help">Results daily at 15:00 · New accounts Fridays at 14:00 · AI review Wednesdays at 15:15 · Kigali time</p>
   </section>
   <section id="actual" aria-labelledby="actual-title">
     <h2 id="actual-title">Wide Swings orders</h2>
@@ -845,7 +846,7 @@ const strategyReports = (() => {
     const header=node('div','','rl-row rl-headings');
     labels.forEach(label=>header.append(node('span',label)));
     grid.replaceChildren(header);
-    const numbers=r=>[r.net,r.closes,r.closes==null?null:r.closes/days,r.dd];
+    const numbers=r=>[r.net,r.closes,days>0 && r.closes!=null?r.closes/days:null,r.dd];
     const ref=numbers(rows[0]);
     const scale=ref.map((_,i)=>Math.max(.000001,...rows.map(r=>Math.abs(numbers(r)[i]??0))));
     rows.forEach((r,index)=>{
@@ -853,6 +854,9 @@ const strategyReports = (() => {
       const name=node('div','');
       name.append(node('strong',r.name),node('small',r.note));
       if (r.open!=null) name.append(node('small',r.open+' open · '+r.fills+' filled'+(r.halted?' · Halted':'')));
+      if (r.halt) name.append(node('small',(r.halt.reason==='three_losses'?'3 consecutive losses':'Drawdown limit')+
+        ' · Hour starting '+localTime(r.halt.hour)));
+      if (source==='accounts') name.append(node('small',r.misses+' missed · '+r.partial+' partial · '+r.blocked+' blocked'));
       block.append(name);
       numbers(r).forEach((n,k)=>{
         const cell=node('div','');
@@ -878,15 +882,19 @@ const strategyReports = (() => {
   }
   function render(reset=false) {
     if (!data) return;
-    const ai=source==='weekly', list=ai?data.weekly:data.days;
+    const ai=source==='weekly', accounts=source==='accounts';
+    const list=ai?data.weekly:accounts?(data.accounts||[]):data.days;
     for (const b of document.querySelectorAll('[data-study]')) b.setAttribute('aria-pressed',String(b.dataset.study===source));
     el('report').hidden=!list.length;
-    el('track-label').hidden=el('layout-label').hidden=ai;
+    el('track-label').hidden=ai||accounts;
+    el('layout-label').hidden=ai;
+    el('day-label').textContent=accounts?'Week starting':'Report';
     if (!list.length) {el('status').textContent='Waiting for the first report.'; return;}
-    const key=r=>ai?r.asof+' '+r.name:String(r.explore.end);
-    options('day',list.map(r=>[key(r),ai?r.asof+' · '+r.name:localTime(r.explore.end)]),!reset);
+    const key=r=>ai?r.asof+' '+r.name:String(accounts?r.start:r.explore.end);
+    options('day',list.map(r=>[key(r),ai?r.asof+' · '+r.name:accounts?
+      localTime(r.start)+(r.complete?' · Completed':' · Active'):localTime(r.explore.end)]),!reset);
     const item=list.find(r=>key(r)===el('day').value);
-    const latest=ai?Date.parse(list[0].asof+'T23:59Z'):list[0].explore.end;
+    const latest=ai?Date.parse(list[0].asof+'T23:59Z'):accounts?list[0].end:list[0].explore.end;
     const stale=Date.now()-latest>(ai?8*24:27)*3600000;
     el('status').textContent=(stale?'Update overdue · ':'')+(ai?'Latest AI report · '+list[0].asof:'Latest prices through '+localTime(latest)+' Kigali');
     const available=Object.entries(cases).filter(([k])=>!ai || item.cases[k]);
@@ -902,8 +910,8 @@ const strategyReports = (() => {
             {name:item.name,note:'AI proposal',net:d,closes:e,dd:f}],days);
       el('method').textContent='A dash means the report omitted that number. A stop threshold is not a measured drawdown. Only reported scenarios appear here.';
     } else {
-      options('track',item.forward?[['forward','Forward test'],['explore','Exploratory']]:[['explore','Exploratory']],!reset);
-      const cohort=item[el('track').value];
+      if (!accounts) options('track',item.forward?[['forward','Forward test'],['explore','Exploratory']]:[['explore','Exploratory']],!reset);
+      const cohort=accounts?item:item[el('track').value];
       const m=cohort.cases[el('layout').value+'_'+scenario];
       const days=(cohort.end-cohort.start)/86400000;
       const rows=Object.keys(names).map(k=>({...m[k],name:names[k],note:notes[k]}));
@@ -911,6 +919,14 @@ const strategyReports = (() => {
       el('period').textContent=localTime(cohort.start)+' – '+localTime(cohort.end)+' Kigali · '+money.format(days)+' days · Cumulative';
       el('verdict').textContent=!top?'No closed trades yet':top.net<=0?'No positive closed result':top.name+' leads on closed profit';
       el('note').textContent='Net includes trading fees. Estimates including open positions are shown separately. Lower drawdown is better.';
+      if (accounts) {
+        const stopped=rows.filter(r=>r.halted).length;
+        el('period').textContent=localTime(item.start)+' – '+localTime(item.start+7*86400000)+' Kigali · '+
+          (item.complete?'Completed week':days+' of 7 days measured');
+        if (!days) el('verdict').textContent='New accounts · Waiting for the first daily results';
+        el('note').textContent=stopped+' of 4 halted in this comparison. Each starts with 10,000 USDT. '+
+          'Closed profit includes fees. Open estimates stay with that week. Halts block new entries until the next week.';
+      }
       grid(rows,days);
       el('method').textContent='Simulated fees and execution costs per side · '+({normal:'0.30%, 1-minute entry',delayed:'0.68%, 4-minute entry',severe:'0.85%, 5-minute entry'}[scenario])+
         '. Delayed and severe tests also model missed and partial fills. The holdings filter simulates exclusions. A result here does not switch the bot.';
@@ -923,7 +939,8 @@ const strategyReports = (() => {
       const response=await fetch('/api/experiments/results',{cache:'no-store',signal:AbortSignal.timeout(8000)});
       if (!response.ok) throw Error();
       const fresh=await response.json();
-      const changed=!data || fresh.days[0]?.explore.end!==data.days[0]?.explore.end || fresh.weekly[0]?.asof!==data.weekly[0]?.asof;
+      const changed=!data || (source==='accounts'?fresh.accounts?.[0]?.start!==data.accounts?.[0]?.start:
+        source==='weekly'?fresh.weekly[0]?.asof!==data.weekly[0]?.asof:fresh.days[0]?.explore.end!==data.days[0]?.explore.end);
       data=fresh;
       render(changed);
       loadedAt=Date.now();

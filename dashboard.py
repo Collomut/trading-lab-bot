@@ -693,12 +693,12 @@ class WebDashboard:
         try:
             from aiohttp import ClientSession, ClientTimeout
             async with ClientSession(timeout=ClientTimeout(total=5)) as client:
-                async with client.get("http://experiment-reports.railway.internal:8796/scores",
+                async with client.get("http://experiment-reports.railway.internal:8796/scores/accounts",
                                       allow_redirects=False) as response:
                     if response.status != 200 or not 0 < (response.content_length or 0) <= 524288:
                         raise ValueError("Unavailable")
                     result = await response.json()
-                    if (not isinstance(result, dict) or set(result) != {"days", "weekly"}
+                    if (not isinstance(result, dict) or set(result) != {"days", "weekly", "accounts"}
                             or not all(isinstance(group, list) for group in result.values())):
                         raise ValueError("Invalid report")
         except (ClientError, asyncio.TimeoutError, ValueError, TypeError, OverflowError):
