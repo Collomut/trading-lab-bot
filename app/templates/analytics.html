@@ -11,7 +11,7 @@
 <!--PAPER_NAV-->
 <main class="container">
   <header class="page-head">
-    <div><div class="eyebrow">Account performance</div><h1>Analytics</h1><p class="intro">Closed results and tracked capital, in one view.</p></div>
+    <div><div class="eyebrow">Account performance</div><h1>Analytics</h1><p class="intro">Account totals include manual and automated trades.</p></div>
     <div class="status"><span id="analytics-dot" class="dot"></span><span id="analytics-state" data-skeleton aria-busy="true">Loading…</span></div>
   </header>
 
@@ -25,6 +25,18 @@
   </div>
 
   <section id="analytics-review" class="notice" hidden></section>
+
+  <section class="card analytics-section">
+    <div class="analytics-heading"><div><h2>Who opened the trades?</h2>
+      <p class="help">All recorded history · Verified sales grouped by entry route, including manually assisted exits.</p></div></div>
+    <div class="analytics-table-wrap" id="entry-sources"></div>
+    <p class="help" id="archive-count" hidden></p>
+    <div id="execution-panel" hidden>
+      <h3>Automated Demo buys · Last 7 days</h3>
+      <strong id="execution-summary"></strong>
+      <p class="help" id="execution-detail"></p>
+    </div>
+  </section>
 
   <section class="card analytics-section">
     <div class="analytics-heading">
@@ -88,7 +100,46 @@ function addTextCell(row,value,cls=''){const td=document.createElement('td');td.
 function renderBreakdown(id,items){const host=document.getElementById(id);host.replaceChildren();const rows=Object.entries(items||{}).sort((a,b)=>Number(b[1].net_pnl)-Number(a[1].net_pnl));if(!rows.length){host.textContent='No reconciled trades yet.';return}const table=document.createElement('table'),head=table.createTHead().insertRow();['Name','Trades','Net P&L'].forEach(x=>{const th=document.createElement('th');th.textContent=x;head.append(th)});const body=table.createTBody();rows.forEach(([name,item])=>{const tr=body.insertRow();addTextCell(tr,name);addTextCell(tr,String(item.trades));addTextCell(tr,money(Number(item.net_pnl)),Number(item.net_pnl)>0?'positive':Number(item.net_pnl)<0?'negative':'')});host.append(table)}
 function renderRecent(trades){const host=document.getElementById('analytics-recent');host.replaceChildren();if(!trades.length){host.textContent='No reconciled closed trades yet.';return}const table=document.createElement('table'),head=table.createTHead().insertRow();['Closed (UTC)','Market','Net P&L','Fees'].forEach(x=>{const th=document.createElement('th');th.textContent=x;head.append(th)});const body=table.createTBody();[...trades].reverse().slice(0,10).forEach(t=>{const tr=body.insertRow();addTextCell(tr,String(t.exit_time||'—').replace('T',' ').slice(0,19));addTextCell(tr,t.symbol);addTextCell(tr,money(Number(t.net_pnl)),Number(t.net_pnl)>0?'positive':Number(t.net_pnl)<0?'negative':'');addTextCell(tr,money(Number(t.fee)))});host.append(table)}
 function filterTrades(trades){const range=document.getElementById('analytics-range').value;if(range==='all')return trades;const cutoff=Date.now()-Number(range)*86400000;return trades.filter(t=>pointTime(t)!==null&&pointTime(t)>=cutoff)}
+function renderEvidence(data){
+  const el=id=>document.getElementById(id);
+  const host=el('entry-sources');
+  host.replaceChildren();
+  const table=document.createElement('table'), head=table.createTHead().insertRow();
+  for(const title of ['Entry','Closed','Won','Average win','Average loss','Profit factor','Net after fees']){
+    const cell=document.createElement('th');cell.textContent=title;head.append(cell);
+  }
+  const body=table.createTBody();
+  for(const [name,row] of Object.entries(data.entry_sources||{})){
+    const tr=body.insertRow();
+    addTextCell(tr,name);addTextCell(tr,String(row.closes));
+    if(!row.closes){
+      const cell=tr.insertCell();cell.colSpan=5;cell.textContent='No verified closes yet';
+      continue;
+    }
+    addTextCell(tr,String(row.wins));
+    for(const value of [row.average_win,row.average_loss])addTextCell(tr,value==null?'—':money(value));
+    addTextCell(tr,row.profit_factor==null?'—':row.profit_factor.toFixed(2));
+    addTextCell(tr,money(row.net),row.net>0?'positive':row.net<0?'negative':'');
+  }
+  if(body.rows.length)host.append(table);else host.textContent='Entry breakdown unavailable';
+  el('archive-count').hidden=!data.superseded;
+  el('archive-count').textContent=data.superseded+' older records replaced by verified copies. Each sale counts once.';
+  const b=data.demo_buys;
+  el('execution-panel').hidden=data.current?.paper_environment!=='demo';
+  el('execution-summary').textContent=b
+    ? (b.attempts ? (b.full+b.partial)+' of '+b.attempts+' buy attempts confirmed with fills' : 'No automated buy attempts recorded')
+    : 'Order records unavailable';
+  el('execution-detail').textContent=b
+    ? [b.full+' full',b.partial+' partial',b.canceled+' canceled',b.rejected+' rejected',b.expired+' expired',b.unresolved+' unresolved'].join(' · ')+
+      '. Excludes '+b.manual+' manual and '+b.unknown_source+' unattributed attempts. Repeat quotes count once per order request.'
+    : 'Fill activity could not be verified.';
+  if(b?.attempts){
+    el('execution-detail').textContent+=' Bid and ask recorded for '+b.with_quotes+' of '+b.attempts+' attempts.';
+    if(b.cancel_samples)el('execution-detail').textContent+=' Median time from reply to cancel request was '+b.median_cancel_wait_ms+' ms across '+b.cancel_samples+' quotes.';
+  }
+}
 function render(data){
+  renderEvidence(data);
   const summary=data.summary||{},allTrades=[...(data.closed_trades||[])],trades=allTrades.filter(t=>pointTime(t)!==null).sort((a,b)=>pointTime(a)-pointTime(b));
   const net=Number(summary.total_pnl)||0,fees=Number(summary.total_fees)||0;
   const netEl=document.getElementById('a-net');netEl.textContent=money(net);netEl.className='metric '+(net>0?'positive':net<0?'negative':'');

@@ -270,6 +270,13 @@ class StateStore:
             # Audit visibility is best-effort; it must not block a safety-managed order flow.
             pass
 
+    def live_journal_ready(self):
+        with closing(self._connect()) as conn:
+            return conn.execute("""
+                SELECT count(*) FROM sqlite_master WHERE type='table'
+                AND name IN ('live_manual_orders','live_manual_events','live_manual_state')
+            """).fetchone()[0] == 3
+
     def create_live_manual_order_intent(self, client_order_id, symbol, side, amount, request):
         """Persist an isolated manual-Live intent before any Binance order call."""
         with self._lock, closing(self._connect()) as conn:

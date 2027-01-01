@@ -58,8 +58,7 @@
         <label class="manual-field-label" for="live-order-side">Action</label><select id="live-order-side"><option value="buy">Buy</option><option value="sell">Sell</option></select>
         <label class="manual-field-label" id="live-order-amount-label" for="live-order-amount">Spend amount (USDT)</label><input id="live-order-amount" type="number" min="5" step="0.01" inputmode="decimal" autocomplete="off" placeholder="Connect Binance to continue" disabled>
         <p class="help" id="live-order-limit">Maximum buy amount: unavailable</p>
-        <label class="manual-stop-choice" id="live-stop-choice"><input id="live-use-stop" type="checkbox" checked disabled> Add Binance stop at 2% below fill</label>
-        <div id="live-no-stop-warning" class="notice compact warning" hidden>No stop will be placed. Loss can reach the full amount invested; monitor the position.</div>
+        <div class="manual-stop-choice" id="live-stop-choice">Required · Request an exchange stop 2% below the buy fill.</div>
         <div class="live-locked-actions"><button id="live-submit-order" class="button" type="button" disabled>Connect account</button></div>
         <p class="live-order-lock-note" id="live-order-message">No order has been sent.</p>
       </aside>
@@ -92,7 +91,7 @@
         <li>Default limits: 5% account value per buy, 10% of free USDT, 15% total exposure, 3 open markets, and a 2% daily buy pause.</li>
         <li>Orders unlock only after Binance permissions, balances, prices, open orders, and risk checks pass.</li>
       </ol>
-      <p class="live-order-lock-note">A stop is optional. Without it, a position can lose most or all of its value. The daily pause blocks new buys; sells remain available.</p>
+      <p class="live-order-lock-note">Confirm the stop in Orders after buying. The execution price can be worse than the stop price. A daily loss pause still allows sales.</p>
     </section>
   </section>
   <footer>Market orders can fill at a different price than shown. Prices and estimated values are not guaranteed.</footer>
@@ -118,11 +117,10 @@
     const side=$('live-order-side').value, symbol=$('live-order-market').value;
     const base=(symbol||'').split('/')[0], position=liveStatus?.positions?.[symbol];
     const canSubmit=side==='buy'?(liveStatus?.buy_ready??liveStatus?.ready):(liveStatus?.sell_ready??liveStatus?.ready);
-    const input=$('live-order-amount'), stop=$('live-stop-choice'), warning=$('live-no-stop-warning');
+    const input=$('live-order-amount'), stop=$('live-stop-choice');
     input.disabled=!canSubmit;
     $('live-order-market').disabled=!markets.length;
     $('live-symbol').disabled=!markets.length;
-    $('live-use-stop').disabled=side!=='buy'||!(liveStatus?.buy_ready??liveStatus?.ready);
     $('live-order-title').textContent=side==='buy'?'Buy '+(symbol||'Spot market'):'Sell '+(symbol||'Spot market');
     $('live-order-amount-label').textContent=side==='buy'?'Spend amount (USDT)':`Sell amount (${base||'coin'})`;
     input.placeholder=canSubmit?(side==='buy'?'Enter USDT amount':`Up to ${format(position?.amount||0)} ${base}`):'Account check required';
@@ -131,7 +129,6 @@
       ? `Maximum buy: ${money(liveStatus?.max_order_usdt)} · 5% of equity and 10% of available USDT`
       : `Available to sell: ${position?format(position.amount)+' '+base:'No configured-market holding found'}`;
     stop.hidden=side!=='buy';
-    warning.hidden=side!=='buy'||$('live-use-stop').checked;
     const amount=Number(input.value), maximum=Number(input.max);
     const valid=Number.isFinite(amount)&&amount>0&&Number.isFinite(maximum)&&maximum>0&&amount<=maximum;
     const button=$('live-submit-order');
@@ -229,14 +226,13 @@
     $('live-order-market').addEventListener('change',updateOrderForm);
     $('live-order-side').addEventListener('change',updateOrderForm);
     $('live-order-amount').addEventListener('input',updateOrderForm);
-    $('live-use-stop').addEventListener('change',updateOrderForm);
     $('live-submit-order').addEventListener('click',async()=>{
       const side=$('live-order-side').value,symbol=$('live-order-market').value,amount=Number($('live-order-amount').value);
       const canSubmit=side==='buy'?(liveStatus?.buy_ready??liveStatus?.ready):(liveStatus?.sell_ready??liveStatus?.ready);
       if(!canSubmit||!symbol||!Number.isFinite(amount)||amount<=0)return;
-      const useStop=side==='buy'&&$('live-use-stop').checked;
+      const useStop=side==='buy';
       const price=Number(lastPrice),approx=side==='buy'&&price>0?`${format(amount/price)} ${symbol.split('/')[0]}`:side==='sell'&&price>0?`about ${money(amount*price)}`:'unavailable';
-      const risk=useStop?'Exchange stop: 2% below confirmed fill.':'No stop is selected; the full invested amount may be lost.';
+      const risk=useStop?'Request a stop 2% below the confirmed fill. Verify it in Orders.':'Selling can cancel protective stops. Check any remaining balance.';
       if(!confirm(`Send manual LIVE ${side.toUpperCase()} for ${symbol}?\n${side==='buy'?`Spend: ${money(amount)} USDT`:`Sell: ${format(amount)} ${symbol.split('/')[0]}`}\nEstimated amount: ${approx}\n${risk}\nMarket prices can move; fees apply.`))return;
       const button=$('live-submit-order'),out=$('live-order-message');button.disabled=true;out.textContent='Checking account and sending your confirmed manual order…';
       try{

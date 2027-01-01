@@ -31,6 +31,19 @@ python -m pip install -r requirements.txt
 python tests.py
 ```
 
+To test the optional manual desk upgrade, run `python tests/check_live_migration.py`
+with the PostgreSQL server tools on your path. This creates a temporary database
+with no network listener. It never connects to your configured database.
+The [upgrade](migrations/002_live_journal.sql) is separate from Demo startup.
+Verify a backup and rehearse on an isolated copy before applying it.
+
+Analytics groups verified sales by entry route. A manual exit can close a bot
+position, so this grouping alone cannot measure an unattended strategy.
+The seven-day execution panel counts automated buy requests, including partial
+fills. New Demo orders record the best bid, ask and quantities when available.
+The cancellation timer measures the local delay after a reply. It cannot
+establish queue position or guarantee a fill at the displayed price.
+
 ## Open the Demo dashboard
 
 Copy [`.env.example`](.env.example) to `.env`. Set your Demo keys and a private dashboard token. Keep live keys blank and new entries paused. The separate [manual desk](app/live_manual.py) can place real orders with live credentials and confirmation.

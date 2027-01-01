@@ -165,6 +165,16 @@ class LiveManualDesk:
                 "message": "Add the Binance API key and secret to the local environment to connect the Live desk.",
             }
         try:
+            journal_ok = self.store.live_journal_ready() is True
+        except Exception:
+            journal_ok = False
+        if not journal_ok:
+            return {
+                "connected": False, "ready": False, "credentials_configured": True,
+                "buy_ready": False, "sell_ready": False, "checks": {"journal_ready": False},
+                "message": "Live order records are unavailable. Verify storage before trading.",
+            }
+        try:
             exchange = self._client()
             self._reconcile_unknown_orders(exchange)
             restrictions = exchange.sapiGetAccountApiRestrictions()
@@ -254,16 +264,28 @@ class LiveManualDesk:
                 stop_required = any(
                     row.get("symbol") == symbol and row.get("side") == "BUY"
                     and (row.get("request_json") or {}).get("use_stop_loss") is True
-                    and row.get("state") == "FILLED"
+                    and Decimal(str(row.get("filled") or 0)) > 0
                     for row in orders
                 )
-                protected = any(
-                    row.get("symbol") == symbol
+                if not stop_required:
+                    continue
+                known_stops = {
+                    str(row["exchange_order_id"]): (row.get("request_json") or {}).get("stop_price")
+                    for row in orders
+                    if row.get("symbol") == symbol and row.get("exchange_order_id")
                     and (row.get("request_json") or {}).get("order_kind") == "PROTECTIVE_STOP"
                     and row.get("state") == "OPEN"
-                    for row in orders
-                )
-                if stop_required and not protected:
+                }
+                # A stored acknowledgment alone cannot establish current coverage.
+                coverage = {}
+                for stop in open_orders:
+                    key = str(stop.get("id"))
+                    if (key in known_stops and stop.get("symbol") == symbol
+                            and stop.get("side") == "sell" and stop.get("status") == "open"
+                            and self._matches_trigger(stop, known_stops[key])):
+                        coverage[key] = Decimal(str(stop.get("remaining") or 0))
+                required = Decimal(str(exchange.amount_to_precision(symbol, str(position["amount"]))))
+                if required <= 0 or sum(coverage.values()) < required:
                     unprotected_symbols.append(symbol)
             checks = {
                 "account_read": True,
@@ -413,6 +435,8 @@ class LiveManualDesk:
             return {"success": False, "message": "Order request could not be validated. Refresh and try again."}
         if not isinstance(use_stop_loss, bool):
             return {"success": False, "message": "Choose whether to place a protective stop."}
+        if side == "buy" and not use_stop_loss:
+            return {"success": False, "message": "Live buys require a protective stop. No order was sent."}
         try:
             requested = _finite_decimal(amount, field="Order amount")
         except ValueError as exc:
@@ -425,8 +449,18 @@ class LiveManualDesk:
                 passed for name, passed in (snapshot.get("checks") or {}).items()
                 if name != "daily_loss_limit"
             )
-            if not non_loss_checks_ready or (side == "buy" and not snapshot.get("buy_ready")):
+            if not non_loss_checks_ready or snapshot.get(side + "_ready") is not True:
                 return {"success": False, "message": snapshot.get("message", "Live account checks are not ready.")}
+            # A deterministic client ID makes a browser retry idempotent.
+            client_id = "lm" + request_id.lower()
+            existing = self.store.get_live_manual_order(client_id)
+            if existing:
+                return {
+                    "success": existing.get("state") == "FILLED",
+                    "state": existing.get("state"),
+                    "message": "This request was already recorded. Check Orders; it was not sent again.",
+                    "order": existing,
+                }
             if any(
                 o.get("state") in {"PENDING", "SUBMITTED", "UNKNOWN", "PARTIALLY_FILLED"}
                 or ((o.get("request_json") or {}).get("order_kind") != "PROTECTIVE_STOP"
@@ -461,16 +495,6 @@ class LiveManualDesk:
                     return {"success": False, "message": f"Binance minimum for this market is {quote_min} USDT."}
                 order_type, order_amount, request_amount = "MARKET_BUY_QUOTE", requested, requested
             else:
-                cancel_result = self._cancel_protective_stops(exchange, symbol)
-                if not cancel_result["success"]:
-                    return {"success": False, "message": cancel_result["message"]}
-                # Re-read free balance after confirmed stop cancellation.
-                balance = exchange.fetch_balance()
-                free = balance.get("free") or {}
-                base = symbol.split("/")[0]
-                free_base = Decimal(str(free.get(base) or 0))
-                if requested > free_base:
-                    return {"success": False, "message": f"Sell amount exceeds available {base}. Available: {free_base}."}
                 try:
                     order_amount = Decimal(str(exchange.amount_to_precision(symbol, str(requested))))
                 except Exception:
@@ -483,18 +507,22 @@ class LiveManualDesk:
                 notional_min = Decimal(str((market.get("limits") or {}).get("cost", {}).get("min") or 5))
                 if order_amount * price < notional_min:
                     return {"success": False, "message": "Sell value is below Binance's minimum order value. This may be dust; review it in Binance."}
+                base = symbol.split("/")[0]
+                total = Decimal(str(totals.get(base) or 0))
+                if requested > total or order_amount > requested:
+                    return {"success": False, "message": "Sell exceeds the available holding. No stop was canceled."}
+                cancel_result = self._cancel_protective_stops(exchange, symbol)
+                if not cancel_result["success"]:
+                    return {"success": False, "message": cancel_result["message"]}
+                # Re-read free balance after confirmed stop cancellation.
+                balance = exchange.fetch_balance()
+                free = balance.get("free") or {}
+                base = symbol.split("/")[0]
+                free_base = Decimal(str(free.get(base) or 0))
+                if requested > free_base:
+                    return {"success": False, "message": f"Sell amount exceeds available {base}. Available: {free_base}."}
                 order_type, request_amount = "MARKET_SELL_BASE", order_amount
 
-            # A deterministic client ID makes a browser retry idempotent.
-            client_id = "lm" + request_id.lower()
-            existing = self.store.get_live_manual_order(client_id)
-            if existing:
-                return {
-                    "success": existing.get("state") == "FILLED",
-                    "state": existing.get("state"),
-                    "message": "This request was already recorded. Check Orders; it was not sent again.",
-                    "order": existing,
-                }
             if side == "buy":
                 position_value = Decimal(str(snapshot["total_exposure_usdt"]))
                 ceiling = Decimal(str(snapshot["account_value_usdt"])) * MAX_TOTAL_EXPOSURE_EQUITY_PCT / Decimal(100)
@@ -533,12 +561,15 @@ class LiveManualDesk:
                 client_id, normalized["state"],
                 **{key: value for key, value in normalized.items() if key != "state"},
             )
-            if side == "buy" and use_stop_loss and normalized["state"] == "FILLED":
+            if side == "buy" and normalized["state"] != "FILLED" and Decimal(normalized["filled"]) > 0:
+                return {"success": False, "state": normalized["state"], "order": _safe_order(order),
+                        "message": "Partial buy detected. Protection is unconfirmed. Do not retry. Review the holding and Orders now."}
+            if side == "buy" and normalized["state"] == "FILLED":
                 stop_result = self._place_protective_stop(exchange, symbol, order, client_id)
                 if not stop_result["success"]:
                     self._snapshot_cache = None
                     return {
-                        "success": True, "state": "FILLED", "order": _safe_order(order),
+                        "success": False, "state": "FILLED", "order": _safe_order(order),
                         "message": "Buy filled, but the protective stop was not confirmed. Do not retry the buy; review the position and Orders now.",
                         "protective_stop": stop_result,
                     }
@@ -554,6 +585,17 @@ class LiveManualDesk:
         finally:
             self._order_lock.release()
 
+    @staticmethod
+    def _matches_trigger(order, expected):
+        info = order.get("info") if isinstance(order.get("info"), dict) else {}
+        trigger = (order.get("stopLossPrice") or order.get("triggerPrice")
+                   or order.get("stopPrice") or info.get("stopPrice"))
+        try:
+            price = Decimal(str(trigger))
+            return price.is_finite() and price > 0 and price == Decimal(str(expected))
+        except ArithmeticError:
+            return False
+
     def _place_protective_stop(self, exchange, symbol, buy_order, parent_id):
         filled = Decimal(str((buy_order or {}).get("filled") or 0))
         average = Decimal(str((buy_order or {}).get("average") or (buy_order or {}).get("price") or 0))
@@ -566,7 +608,8 @@ class LiveManualDesk:
             stop_amount = Decimal(str(exchange.amount_to_precision(symbol, str(min(filled, available)))))
             stop_price = average * (Decimal(1) - STOP_LOSS_PCT / Decimal(100))
             stop_price_text = exchange.price_to_precision(symbol, str(stop_price))
-            if stop_amount <= 0 or Decimal(stop_price_text) <= 0:
+            if (stop_amount <= 0 or stop_amount > min(filled, available)
+                    or not 0 < Decimal(stop_price_text) < average):
                 raise RuntimeError("protective stop amount or price is invalid")
             stop_id = parent_id + "s"
             self.store.create_live_manual_order_intent(stop_id, symbol, "sell", stop_amount, {
@@ -577,6 +620,11 @@ class LiveManualDesk:
                 "stopLossPrice": stop_price_text, "clientOrderId": stop_id,
             })
             normalized = self._normalize_order(stop)
+            if (not normalized["exchange_order_id"] or stop.get("status") != "open"
+                    or stop.get("side") != "sell" or stop.get("symbol") != symbol
+                    or not self._matches_trigger(stop, stop_price_text)
+                    or Decimal(str(stop.get("amount") or 0)) != stop_amount):
+                raise RuntimeError("Unverified protective stop acknowledgment")
             self.store.update_live_manual_order(
                 stop_id, normalized["state"],
                 **{key: value for key, value in normalized.items() if key != "state"},

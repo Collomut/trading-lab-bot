@@ -545,6 +545,28 @@ class PostgresStateStore:
             "EXPIRED": {"EXPIRED"}, "REJECTED": {"REJECTED"},
         }
 
+    def live_journal_ready(self):
+        """Check the journal separately from the historical import marker. No DDL."""
+        required = {
+            "live_manual_orders": "client_order_id symbol side amount state exchange_order_id filled average request_json response_json created_at updated_at",
+            "live_manual_events": "id event_type details_json created_at",
+            "live_manual_state": "key value_json",
+        }
+        with self._pool.connection() as conn:
+            rows = conn.execute("""
+                SELECT table_name, column_name, is_updatable
+                FROM information_schema.columns
+                WHERE table_schema='bot_private'
+                  AND table_name IN ('live_manual_orders','live_manual_events','live_manual_state')
+                  AND has_table_privilege('bot_private.' || table_name, 'SELECT')
+                  AND has_table_privilege('bot_private.' || table_name, 'INSERT')
+                  AND (table_name='live_manual_events'
+                       OR has_table_privilege('bot_private.' || table_name, 'UPDATE'))
+            """).fetchall()
+        available = {(r["table_name"], r["column_name"]) for r in rows if r["is_updatable"] == "YES"}
+        return all((table, column) in available for table, cols in required.items()
+                   for column in cols.split())
+
     def create_live_manual_order_intent(self, client_order_id, symbol, side, amount, request):
         now = self._now()
         with self._pool.connection() as conn, conn.transaction():

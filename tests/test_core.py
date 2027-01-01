@@ -3846,6 +3846,42 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         bot.exchange.cancel_order.assert_called_once_with("a", "BTC/USDT")
         bot.exchange.fetch_order.assert_called_once_with("a", "BTC/USDT")
 
+    def test_demo_quote_evidence_never_changes_order_or_retries(self):
+        book = {"bids":[[100,2]], "asks":[[101,1]], "info":{"private":"hidden"}}
+        for capture, key in ((True,"bot"), (False,"bot"), (True,"dashboard-manual-demo")):
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(max_slippage_bps=30)
+            bot.exchange = Mock()
+            bot.exchange.get_order_book.return_value = book
+            bot.exchange.place_post_only_limit_buy.side_effect = [
+                {"id":"a","status":"open"}, {"id":"b","status":"closed","filled":.01,"average":100}]
+            bot.exchange.fetch_order.return_value = {"id":"a","status":"canceled","filled":0}
+            bot.risk_manager = Mock()
+            bot._verified_demo_mode = lambda: capture
+            order, key_id = bot._post_only_limit_chase_buy("BTC/USDT", .01, key)
+            self.assertNotIn("demo_quotes_v1",order)
+            self.assertEqual(order["id"],"b")
+            self.assertEqual(bot.exchange.get_order_book.call_count,3)
+            self.assertEqual([call.args[2] for call in bot.exchange.place_post_only_limit_buy.call_args_list],
+                             ["100","100"])
+            bot.exchange.cancel_order.assert_called_once_with("a","BTC/USDT")
+            response = bot.risk_manager.store.update_order.call_args.kwargs["response"]
+            if capture and key=="bot":
+                quotes = response["demo_quotes_v1"]
+                self.assertEqual([q["attempt"] for q in quotes],[1,2])
+                self.assertEqual(quotes[1]["ask_size"],1)
+                self.assertIn("checked_ms",quotes[0])
+                self.assertNotIn("cancel_requested_ms",quotes[1])
+                self.assertNotIn("private",str(quotes))
+            else:
+                self.assertEqual(response,order)
+
+    def test_quote_missing_or_crossed_does_not_invent_price(self):
+        for asks in ([], [[99,1]], [[101,0]], [[float("nan"),1]], None):
+            row = TradingBot._quote_sample({"bids":[[100,1]],"asks":asks},1,1,2)
+            self.assertNotIn("ask",row)
+            json.dumps(row,allow_nan=False)
+
     def test_manual_post_only_chase_requotes_definite_binance_rejection(self):
         bot = object.__new__(TradingBot)
         bot.config = SimpleNamespace(max_slippage_bps=30)
@@ -7621,7 +7657,7 @@ class TestLiveManualDesk(unittest.TestCase):
             "free": {"USDT": 9000, "BTC": 0.01, "ETH": 0},
         }
         buy = self.desk.place_order(side="buy", symbol="ETH/USDT", request_id="b" * 32,
-                                    amount="100", use_stop_loss=False)
+                                    amount="100", use_stop_loss=True)
         self.assertFalse(buy["success"])
         self.exchange.create_market_buy_order_with_cost.assert_not_called()
 
@@ -7640,9 +7676,17 @@ class TestLiveManualDesk(unittest.TestCase):
             "side": "buy", "type": "market", "status": "closed", "amount": 0.008,
             "filled": 0.008, "average": 60000, "cost": 480,
         }
+        self.exchange.fetch_balance.side_effect = [
+            self.exchange.fetch_balance.return_value, self.exchange.fetch_balance.return_value,
+            {"free": {"BTC": .008}}, self.exchange.fetch_balance.return_value,
+        ]
+        self.exchange.create_order.return_value = {
+            "id": "stop-1", "symbol": "BTC/USDT", "side": "sell", "status": "open",
+            "amount": .008, "filled": 0, "triggerPrice": 58800,
+        }
         request_id = "a" * 32
         result = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id=request_id,
-                                       amount="500", use_stop_loss=False)
+                                       amount="500", use_stop_loss=True)
         self.assertTrue(result["success"])
         self.exchange.create_market_buy_order_with_cost.assert_called_once()
         self.assertEqual(self.exchange.create_market_buy_order_with_cost.call_args.args[:2], ("BTC/USDT", 500.0))
@@ -7650,16 +7694,16 @@ class TestLiveManualDesk(unittest.TestCase):
         self.assertEqual(intent["state"], "FILLED")
         self.assertEqual(intent["request_json"]["source"], "manual_live")
         again = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id=request_id,
-                                      amount="500", use_stop_loss=False)
+                                      amount="500", use_stop_loss=True)
         self.assertIn("already recorded", again["message"])
         self.exchange.create_market_buy_order_with_cost.assert_called_once()
 
     def test_order_over_cap_and_invalid_market_are_rejected_without_submission(self):
         too_large = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id="b"*32,
-                                          amount="500.01", use_stop_loss=False)
+                                          amount="500.01", use_stop_loss=True)
         self.assertFalse(too_large["success"])
         invalid = self.desk.place_order(side="buy", symbol="BNB/USDT", request_id="c"*32,
-                                        amount="50", use_stop_loss=False)
+                                        amount="50", use_stop_loss=True)
         self.assertFalse(invalid["success"])
         self.exchange.create_market_buy_order_with_cost.assert_not_called()
 
@@ -7667,11 +7711,11 @@ class TestLiveManualDesk(unittest.TestCase):
         self.exchange.create_market_buy_order_with_cost.side_effect = ccxt.RequestTimeout("timeout")
         request_id = "d" * 32
         first = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id=request_id,
-                                      amount="100", use_stop_loss=False)
+                                      amount="100", use_stop_loss=True)
         self.assertEqual(first["state"], "UNKNOWN")
         self.assertEqual(self.store.get_live_manual_order("lm"+request_id)["state"], "UNKNOWN")
         second = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id="e"*32,
-                                       amount="100", use_stop_loss=False)
+                                       amount="100", use_stop_loss=True)
         self.assertFalse(second["success"])
         self.assertEqual(self.exchange.create_market_buy_order_with_cost.call_count, 1)
 
@@ -7687,7 +7731,7 @@ class TestLiveManualDesk(unittest.TestCase):
         }
         self.exchange.create_order.return_value = {
             "id": "stop-2", "symbol": "BTC/USDT", "side": "sell", "status": "open",
-            "amount": 0.008, "filled": 0, "price": None,
+            "amount": 0.008, "filled": 0, "price": None, "info": {"stopPrice": "58800"},
         }
         result = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id="f"*32,
                                        amount="500", use_stop_loss=True)
@@ -7697,6 +7741,69 @@ class TestLiveManualDesk(unittest.TestCase):
         self.assertEqual(self.exchange.create_order.call_args.args[5]["stopLossPrice"], "58800.00")
         stop = self.store.get_live_manual_order("lm"+"f"*32+"s")
         self.assertEqual(stop["state"], "OPEN")
+
+
+    def test_stop_required_before_any_buy_submission(self):
+        for choice in (False, None, "true"):
+            result = self.desk.place_order(side="buy", symbol="BTC/USDT", amount="10",
+                                           request_id="c"*32, use_stop_loss=choice)
+            self.assertFalse(result["success"])
+        self.exchange.create_market_buy_order_with_cost.assert_not_called()
+        self.assertFalse(self.store.list_live_manual_orders())
+
+    def test_journal_failure_precedes_exchange_access(self):
+        with patch.object(self.store, "live_journal_ready", side_effect=[False, RuntimeError("private")]):
+            for side in ("buy", "sell"):
+                result = self.desk.place_order(side=side, symbol="BTC/USDT", amount="10",
+                                               request_id="c"*32, use_stop_loss=True)
+                self.assertFalse(result["success"])
+                self.assertNotIn("private", str(result))
+        self.exchange.fetch_balance.assert_not_called()
+
+    def test_invalid_sell_does_not_remove_protection(self):
+        self.exchange.fetch_balance.return_value = {
+            "total": {"USDT": 9000, "BTC": .01}, "free": {"USDT": 9000, "BTC": 0}}
+        with patch.object(self.desk, "_cancel_protective_stops") as cancel:
+            for amount in ("0.02", "0.000001"):
+                result = self.desk.place_order(side="sell", symbol="BTC/USDT", amount=amount,
+                                               request_id="a"*32)
+                self.assertFalse(result["success"])
+            cancel.assert_not_called()
+
+    def test_late_partial_buy_and_stale_stop_do_not_enable_buys(self):
+        parent = "lm" + "1"*32
+        self.store.create_live_manual_order_intent(parent, "BTC/USDT", "buy", "500", {"use_stop_loss": True})
+        self.store.update_live_manual_order(parent, "CANCELED", filled="0.005")
+        self.store.create_live_manual_order_intent(parent+"s", "BTC/USDT", "sell", ".005",
+                                                   {"order_kind":"PROTECTIVE_STOP", "stop_price":"58800"})
+        self.store.update_live_manual_order(parent+"s", "OPEN", exchange_order_id="s1")
+        self.exchange.fetch_balance.return_value = {
+            "total": {"USDT": 9000, "BTC": .005}, "free": {"USDT": 9000, "BTC": 0}}
+        stop = dict(id="s1", symbol="BTC/USDT", side="sell", status="open",
+                    remaining=.005, triggerPrice=58800)
+        for orders, allowed in [([],False), ([dict(stop,remaining=.001)],False),
+                                ([dict(stop,triggerPrice=1)],False), ([stop],True)]:
+            self.exchange.fetch_open_orders.return_value = orders
+            state = self.desk.snapshot(force=True)
+            self.assertEqual(state["buy_ready"],allowed)
+            self.assertTrue(state["sell_ready"])
+
+    def test_incomplete_stop_acknowledgment_is_not_a_protected_buy(self):
+        self.exchange.fetch_balance.side_effect = [
+            self.exchange.fetch_balance.return_value, self.exchange.fetch_balance.return_value,
+            {"free": {"BTC": .008}},
+        ]
+        self.exchange.create_market_buy_order_with_cost.return_value = {
+            "id": "filled", "symbol": "BTC/USDT", "side":"buy", "status":"closed",
+            "filled":.008, "amount":.008, "average":60000}
+        self.exchange.create_order.return_value = {
+            "id":"stop", "symbol":"BTC/USDT", "side":"sell", "status":"open", "amount":.008}
+        result = self.desk.place_order(side="buy", symbol="BTC/USDT", request_id="1"*32,
+                                       amount="500", use_stop_loss=True)
+        self.assertEqual(result["state"], "FILLED")
+        self.assertFalse(result["success"])
+        self.assertEqual(self.store.get_live_manual_order("lm"+"1"*32+"s")["state"],"UNKNOWN")
+        self.exchange.create_order.assert_called_once()
 
 
 class TestDashboardApiAndSecurity(unittest.TestCase):
@@ -8067,7 +8174,8 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         self.assertNotIn('href="/positions"', response.text)
         self.assertNotIn('href="/strategy"', response.text)
         self.assertIn("input.disabled=!canSubmit", response.text)
-        self.assertIn("$('live-use-stop').disabled=side!=='buy'", response.text)
+        self.assertIn("const useStop=side==='buy';", response.text)
+        self.assertNotIn("live-use-stop", response.text)
         account_request = type("Request", (dict,), {"match_info": {"view": "account"}})(csp_nonce="test-nonce")
         account_response = _run_immediate_async_handler(self.dashboard.handle_live_workspace(account_request))
         self.assertEqual(account_response.status, 200)
@@ -8194,6 +8302,8 @@ class TestDashboardApiAndSecurity(unittest.TestCase):
         payload = json.loads(response.text)
         self.assertEqual(payload["incomplete_trades"], 2)
         self.assertEqual(payload["summary"]["total_trades"], 2)
+        self.assertEqual(payload["entry_sources"]["Other / unknown"]["closes"], 2)
+        self.assertIsNone(payload["entry_sources"]["Wide Swings"]["net"])
         self.assertEqual(payload["summary"]["total_pnl"], 4.35)
         self.assertEqual(payload["summary"]["total_fees"], 1.99)
         self.assertEqual(len(payload["closed_trades"]), 2)
