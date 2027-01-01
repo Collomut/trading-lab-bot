@@ -875,6 +875,22 @@ class TradingBot:
         )
         return order, client_id
 
+    @staticmethod
+    def _quote_sample(book, attempt, started_ms, received_ms):
+        """Decision-time book only. An observed ask is never an assumed fill."""
+        row = {"attempt": attempt, "requested_ms": started_ms, "received_ms": received_ms}
+        try:
+            bid, bid_size = book["bids"][0][:2]
+            ask, ask_size = book["asks"][0][:2]
+            values = [float(v) for v in (bid, bid_size, ask, ask_size)]
+            if all(math.isfinite(v) and v > 0 for v in values) and values[0] < values[2]:
+                row.update(zip(("bid", "bid_size", "ask", "ask_size"), values))
+                if type(book.get("timestamp")) is int and book["timestamp"] > 0:
+                    row["exchange_ms"] = book["timestamp"]
+        except (KeyError, IndexError, ValueError, TypeError, OverflowError):
+            pass
+        return row
+
     def _post_only_limit_chase_buy(self, symbol: str, amount, decision_key: str, *, max_requotes: int = 5):
         """Maker-first BUY entry using a post-only limit chase (zero taker fee).
 
@@ -903,6 +919,14 @@ class TradingBot:
         slippage_cap_bps = float(getattr(self.config, "max_slippage_bps", 30) or 30)
         manual_operator_entry = str(decision_key).startswith("dashboard-manual-")
         confirmed_post_only_rejections = 0
+        # Reuse existing Demo reads and the existing write. No additional exchange
+        # requests, delays, public logs, or changes to the returned exchange order.
+        capture = not manual_operator_entry and self._verified_demo_mode()
+        samples = []
+
+        def recorded(response):
+            return {**response, "demo_quotes_v1": samples} if samples else response
+
         try:
             book = self.exchange.get_order_book(symbol)
             if not book or not book.get("bids"):
@@ -913,7 +937,9 @@ class TradingBot:
             max_price = anchor_bid * (Decimal(1) + Decimal(str(slippage_cap_bps)) / Decimal(10000))
             order = None
             for attempt in range(max(1, max_requotes)):
+                started_ms = time.time_ns() // 1_000_000
                 book = self.exchange.get_order_book(symbol)
+                received_ms = time.time_ns() // 1_000_000
                 bids = book.get("bids") if book else None
                 if not bids:
                     raise RuntimeError("order book unavailable during post-only chase")
@@ -921,7 +947,7 @@ class TradingBot:
                 if not best_bid.is_finite() or best_bid <= 0:
                     raise RuntimeError("invalid top of book during post-only chase")
                 if best_bid > max_price:
-                    self.risk_manager.store.update_order(client_id, "CANCELED", response={"result": "slippage_cap_exceeded"})
+                    self.risk_manager.store.update_order(client_id, "CANCELED", response=recorded({"result": "slippage_cap_exceeded"}))
                     self.risk_manager.store.mark_order_applied(client_id)
                     logger.info("Post-only entry aborted for %s: best bid %.8f exceeds slippage cap %.8f", symbol, best_bid, max_price)
                     return None, client_id
@@ -931,18 +957,26 @@ class TradingBot:
                 # for the intent journal, but send a distinct id each re-quote.
                 attempt_client_id = client_id if attempt == 0 else f"{client_id}{attempt}"
                 last_attempt_client_id = attempt_client_id
+                if capture:
+                    sample = self._quote_sample(book, attempt + 1, started_ms, received_ms)
+                    samples.append(sample)
+                    sample["submitted_ms"] = time.time_ns() // 1_000_000
                 try:
                     order = self.exchange.place_post_only_limit_buy(
                         symbol, format(amount_decimal, "f"), format(best_bid, "f"), attempt_client_id
                     )
+                    if capture:
+                        sample["returned_ms"] = time.time_ns() // 1_000_000
                 except PostOnlyOrderRejected:
                     # Binance confirmed this quote never entered the book.
                     # The bot closes the intent with no fill. The manual desk
                     # can continue its existing bounded re-quote flow.
                     if not manual_operator_entry:
+                        if capture:
+                            sample["rejected_ms"] = time.time_ns() // 1_000_000
                         self.risk_manager.store.update_order(
                             client_id, "REJECTED",
-                            response={"result": "post_only_rejected_no_fill"},
+                            response=recorded({"result": "post_only_rejected_no_fill"}),
                         )
                         self.risk_manager.store.mark_order_applied(client_id)
                         return None, client_id
@@ -959,7 +993,7 @@ class TradingBot:
                     order = None
                     continue
                 if not order:
-                    self.risk_manager.store.update_order(client_id, "REJECTED", response={"result": "post_only_rejected_without_order"})
+                    self.risk_manager.store.update_order(client_id, "REJECTED", response=recorded({"result": "post_only_rejected_without_order"}))
                     self.risk_manager.store.mark_order_applied(client_id)
                     self.risk_manager.halt(f"Buy order was rejected for {symbol}; operator review required")
                     return None, client_id
@@ -972,6 +1006,8 @@ class TradingBot:
                 order_id = str(order.get("id") or "")
                 if not order_id:
                     raise RuntimeError("open post-only order has no exchange order id")
+                if capture:
+                    sample["cancel_requested_ms"] = time.time_ns() // 1_000_000
                 try:
                     self.exchange.cancel_order(order_id, symbol)
                 except Exception:
@@ -985,6 +1021,8 @@ class TradingBot:
                 if not isinstance(confirmed, dict):
                     raise RuntimeError("post-only cancellation returned no order state")
                 confirmed_status = str(confirmed.get("status", "")).lower()
+                if capture:
+                    sample["checked_ms"] = time.time_ns() // 1_000_000
                 confirmed_filled = Decimal(str(confirmed.get("filled") or 0))
                 if (not confirmed_filled.is_finite() or confirmed_filled < 0
                         or confirmed_filled > amount_decimal):
@@ -1034,7 +1072,7 @@ class TradingBot:
             average = order.get("average") or order.get("price")
             self.risk_manager.store.update_order(
                 client_id, state, exchange_order_id=order.get("id"),
-                filled=filled, average=average, response=order,
+                filled=filled, average=average, response=recorded(order),
             )
             if state in {"CANCELED", "REJECTED", "EXPIRED"}:
                 # A verified zero-fill maker entry is aborted cleanly.

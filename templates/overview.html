@@ -1186,7 +1186,9 @@ async function refreshStatus() {
     const lossPause = renderWidePause(d, wideDemo);
     $('wide-net').hidden = !wideDemo || !d.wide_swings_demo;
     if (!$('wide-net').hidden) {
-      $('wide-net').textContent = 'Wide Swings · ' + money(d.wide_swings_demo.closed_net) + ' · ' + d.wide_swings_demo.closes + ' closed';
+      $('wide-net').textContent = d.wide_swings_demo.closes
+        ? 'Wide Swings · ' + money(d.wide_swings_demo.closed_net) + ' · ' + d.wide_swings_demo.closes + ' closed'
+        : 'Wide Swings · No verified closes yet';
     }
 
     $('cash-balance').textContent = d.account_available ? money(d.cash_balance) : 'Unavailable';

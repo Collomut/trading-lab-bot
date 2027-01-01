@@ -3840,6 +3840,42 @@ class TestBotEngineOrderLifecycle(unittest.TestCase):
         bot.exchange.cancel_order.assert_called_once_with("a", "BTC/USDT")
         bot.exchange.fetch_order.assert_called_once_with("a", "BTC/USDT")
 
+    def test_demo_quote_evidence_never_changes_order_or_retries(self):
+        book = {"bids":[[100,2]], "asks":[[101,1]], "info":{"private":"hidden"}}
+        for capture, key in ((True,"bot"), (False,"bot"), (True,"dashboard-manual-demo")):
+            bot = object.__new__(TradingBot)
+            bot.config = SimpleNamespace(max_slippage_bps=30)
+            bot.exchange = Mock()
+            bot.exchange.get_order_book.return_value = book
+            bot.exchange.place_post_only_limit_buy.side_effect = [
+                {"id":"a","status":"open"}, {"id":"b","status":"closed","filled":.01,"average":100}]
+            bot.exchange.fetch_order.return_value = {"id":"a","status":"canceled","filled":0}
+            bot.risk_manager = Mock()
+            bot._verified_demo_mode = lambda: capture
+            order, key_id = bot._post_only_limit_chase_buy("BTC/USDT", .01, key)
+            self.assertNotIn("demo_quotes_v1",order)
+            self.assertEqual(order["id"],"b")
+            self.assertEqual(bot.exchange.get_order_book.call_count,3)
+            self.assertEqual([call.args[2] for call in bot.exchange.place_post_only_limit_buy.call_args_list],
+                             ["100","100"])
+            bot.exchange.cancel_order.assert_called_once_with("a","BTC/USDT")
+            response = bot.risk_manager.store.update_order.call_args.kwargs["response"]
+            if capture and key=="bot":
+                quotes = response["demo_quotes_v1"]
+                self.assertEqual([q["attempt"] for q in quotes],[1,2])
+                self.assertEqual(quotes[1]["ask_size"],1)
+                self.assertIn("checked_ms",quotes[0])
+                self.assertNotIn("cancel_requested_ms",quotes[1])
+                self.assertNotIn("private",str(quotes))
+            else:
+                self.assertEqual(response,order)
+
+    def test_quote_missing_or_crossed_does_not_invent_price(self):
+        for asks in ([], [[99,1]], [[101,0]], [[float("nan"),1]], None):
+            row = TradingBot._quote_sample({"bids":[[100,1]],"asks":asks},1,1,2)
+            self.assertNotIn("ask",row)
+            json.dumps(row,allow_nan=False)
+
     def test_manual_post_only_chase_requotes_definite_binance_rejection(self):
         bot = object.__new__(TradingBot)
         bot.config = SimpleNamespace(max_slippage_bps=30)
@@ -9277,4 +9313,5 @@ class TestShadowLedger(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    from test_account_evidence import AccountEvidenceTests
     unittest.main()

@@ -30,6 +30,7 @@ from config import BotConfig
 from exchange import AccountAccessError, ExchangeConnector
 from strategies import get_strategy
 from risk_manager import RiskManager, normalize_trade_records
+from account_evidence import attribution, origin, recent_buys
 from bot_engine import ESTIMATED_TAKER_FEE_RATE, TradingBot
 from live_manual import LiveManualDesk
 
@@ -563,6 +564,7 @@ def _closed_trade_rows(trades):
             incomplete_count += 1
             continue
         complete.append({
+            "origin": origin(trade),
             "symbol": str(trade.get("symbol") or "Unknown")[:32],
             "strategy": str(trade.get("strategy") or "Unknown")[:64],
             "exit_time": trade.get("timestamp"),
@@ -1391,7 +1393,7 @@ class WebDashboard:
         # 6. Calculate reconciled performance statistics. Never turn an
         # unvalued-fee or partial-fill close into a zero-fee result.
         completed_sells, incomplete_count = _closed_trade_rows(trades)
-        wide_closes = [row for row in completed_sells if row["strategy"] == "wide_swings"]
+        wide_closes = [row for row in completed_sells if row["origin"] == "Wide Swings"]
         closed_trade_review_candidates = []
         if (self.config.exchange.paper_trading
                 and self.config.exchange.paper_environment == "demo"
@@ -1793,6 +1795,11 @@ class WebDashboard:
             return web.json_response({
                 "summary": summary,
                 "closed_trades": complete,
+                "entry_sources": attribution(complete),
+                "superseded": status.get("duplicate_trade_records_suppressed", 0),
+                "demo_buys": (await asyncio.to_thread(recent_buys, risk.store, datetime.now(timezone.utc))
+                              if current_environment == "demo" and status.get("paper_trading")
+                              and not status.get("fallback_simulated") else None),
                 "incomplete_trades": incomplete_count,
                 "snapshots": snapshots,
                 "by_market": rounded_breakdown(by_market),
